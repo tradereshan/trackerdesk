@@ -147,10 +147,25 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
     try {
       setLoading(true);
       const res = await fetchTradingViewTickerData(force);
-      setTickerMap(res.data);
-      lastFetchedAtRef.current = res.at;
-      setLastFetchedAt(res.at);
-      setStatusMsg('TradingView Live');
+      const count = Object.keys(res.data).length;
+      if (count > 0) {
+        setTickerMap((prev) => {
+          const next: Record<string, TvTickerData> = { ...prev };
+          for (const [k, item] of Object.entries(res.data)) {
+            const existing = prev[k];
+            if (existing && existing.price > 0 && existing.updatedAt > res.at && item.category === 'crypto') {
+              continue;
+            }
+            next[k] = item;
+          }
+          return next;
+        });
+        lastFetchedAtRef.current = res.at;
+        setLastFetchedAt(res.at);
+        setStatusMsg('TradingView Live');
+      } else {
+        setStatusMsg('WS Live · Scanner retrying');
+      }
 
       // Publish snapshot to App state
       onSnapshotRef.current({
@@ -249,10 +264,22 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
         CRYPTO_SPECS.forEach((spec) => {
           const t = snap.get(spec.chartSym, 'spot');
           if (!t) return;
-          const current = prev[spec.tvTicker];
-          if (!current) return;
+          const current: TvTickerData = prev[spec.tvTicker] || {
+            ...spec,
+            price: 0,
+            open: t.open24h || t.price,
+            high: t.high24h || t.price,
+            low: t.low24h || t.price,
+            chgPct: t.chgPct24h,
+            chgAbs: t.price - t.open24h,
+            status: 'RANGE',
+            updatedAt: 0,
+          };
 
-          const relDiff = Math.abs(current.price - t.price) / Math.max(1e-9, current.price);
+          const relDiff =
+            current.price > 0
+              ? Math.abs(current.price - t.price) / Math.max(1e-9, current.price)
+              : 1;
           const pctDiff = Math.abs((current.chgPct || 0) - (t.chgPct24h || 0));
           if (relDiff > 1e-5 || pctDiff >= 0.01) {
             const chgPct = t.chgPct24h;

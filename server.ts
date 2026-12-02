@@ -205,7 +205,11 @@ interface ForexCalendarEventPayload {
 
 let CALENDAR_CACHE: { at: number; items: ForexCalendarEventPayload[] } | null = null;
 const CALENDAR_TTL_MS = 15 * 60 * 1000;
-const CACHE_FILE_PATH = path.resolve(__dirname, '.cache', 'forex_calendar.json');
+const CACHE_DIR =
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+    ? path.join('/tmp', 'trackerdesk-cache')
+    : path.resolve(__dirname, '.cache');
+const CACHE_FILE_PATH = path.join(CACHE_DIR, 'forex_calendar.json');
 
 function ensureCacheDir() {
   const dir = path.dirname(CACHE_FILE_PATH);
@@ -2664,40 +2668,42 @@ async function fetchGeminiStockProfile(
   return run;
 }
 
-async function startServer() {
+export function createApiApp(): express.Express {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
 
-  // Lightweight gzip compression for API & JSON payloads (> 1 KB) without extra dependencies
-  app.use((req, res, next) => {
-    const acceptEnc = String(req.headers['accept-encoding'] || '');
-    if (!/\bgzip\b/i.test(acceptEnc) || req.method === 'HEAD') {
-      next();
-      return;
-    }
-    const origJson = res.json.bind(res);
-    res.json = ((body: unknown) => {
-      if (res.headersSent) return origJson(body);
-      const raw = JSON.stringify(body);
-      if (raw.length < 1024) {
-        return origJson(body);
+  // Lightweight gzip compression for API & JSON payloads (> 1 KB) in standalone Node server
+  if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    app.use((req, res, next) => {
+      const acceptEnc = String(req.headers['accept-encoding'] || '');
+      if (!/\bgzip\b/i.test(acceptEnc) || req.method === 'HEAD') {
+        next();
+        return;
       }
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Vary', 'Accept-Encoding');
-      gzip(Buffer.from(raw, 'utf8'), (err, compressed) => {
-        if (err || res.headersSent) {
-          if (!res.headersSent) res.send(raw);
-          return;
+      const origJson = res.json.bind(res);
+      res.json = ((body: unknown) => {
+        if (res.headersSent) return origJson(body);
+        const raw = JSON.stringify(body);
+        if (raw.length < 1024) {
+          return origJson(body);
         }
-        res.setHeader('Content-Encoding', 'gzip');
-        res.setHeader('Content-Length', String(compressed.length));
-        res.end(compressed);
-      });
-      return res;
-    }) as typeof res.json;
-    next();
-  });
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Vary', 'Accept-Encoding');
+        gzip(Buffer.from(raw, 'utf8'), (err, compressed) => {
+          if (err || res.headersSent) {
+            if (!res.headersSent) res.send(raw);
+            return;
+          }
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Content-Length', String(compressed.length));
+          res.end(compressed);
+        });
+        return res;
+      }) as typeof res.json;
+      next();
+    });
+  }
 
   app.get('/api/health', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -3024,9 +3030,12 @@ async function startServer() {
     ];
 
     const queryScan = async (scanPath: string, tickers: string[]) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7000);
       try {
         const upstream = await fetch(`https://scanner.tradingview.com/${scanPath}/scan`, {
           method: 'POST',
+          signal: controller.signal,
           headers: {
             'Content-Type': 'application/json',
             'User-Agent':
@@ -3047,7 +3056,151 @@ async function startServer() {
         return Array.isArray(json?.data) ? json.data : [];
       } catch {
         return [];
+      } finally {
+        clearTimeout(timer);
       }
+    };
+
+    const TV_TO_YF_FALLBACK: Record<string, string> = {
+      'SP:SPX': '^GSPC',
+      'NASDAQ:NDX': '^NDX',
+      'DJ:DJI': '^DJI',
+      'TVC:RUT': '^RUT',
+      'NSE:NIFTY': '^NSEI',
+      'NSE:BANKNIFTY': '^NSEBANK',
+      'BSE:SENSEX': '^BSESN',
+      'XETR:DAX': '^GDAXI',
+      'FTSE:UKX': '^FTSE',
+      'TVC:NI225': '^N225',
+      'TVC:HSI': '^HSI',
+      'TVC:DXY': 'DX-Y.NYB',
+      'CME_MINI:ES1!': 'ES=F',
+      'CME_MINI:NQ1!': 'NQ=F',
+      'CBOT_MINI:YM1!': 'YM=F',
+      'NSEIX:NIFTY1!': '^NSEI',
+      'COMEX:GC1!': 'GC=F',
+      'COMEX:SI1!': 'SI=F',
+      'NYMEX:CL1!': 'CL=F',
+      'NYMEX:BZ1!': 'BZ=F',
+      'NYMEX:NG1!': 'NG=F',
+      'COMEX:HG1!': 'HG=F',
+      'FX_IDC:USDINR': 'USDINR=X',
+      'FX:EURUSD': 'EURUSD=X',
+      'FX:GBPUSD': 'GBPUSD=X',
+      'FX:USDJPY': 'USDJPY=X',
+      'FX:USDCHF': 'USDCHF=X',
+      'FX:AUDUSD': 'AUDUSD=X',
+      'FX:USDCAD': 'USDCAD=X',
+    };
+
+    const TV_TO_BN_FALLBACK: Record<string, string> = {
+      'CRYPTO:BTCUSD': 'BTCUSDT',
+      'CRYPTO:ETHUSD': 'ETHUSDT',
+      'CRYPTO:SOLUSD': 'SOLUSDT',
+      'CRYPTO:BNBUSD': 'BNBUSDT',
+      'CRYPTO:XRPUSD': 'XRPUSDT',
+      'CRYPTO:DOGEUSD': 'DOGEUSDT',
+    };
+
+    const fetchFallbackRows = async (existingTvSet: Set<string>): Promise<{ s: string; d: unknown[] }[]> => {
+      const out: { s: string; d: unknown[] }[] = [];
+
+      const missingBn = Object.entries(TV_TO_BN_FALLBACK).filter(([tv]) => !existingTvSet.has(tv));
+      const missingYf = Object.entries(TV_TO_YF_FALLBACK).filter(([tv]) => !existingTvSet.has(tv));
+
+      const tasks: Promise<void>[] = [];
+
+      if (missingBn.length > 0) {
+        tasks.push(
+          (async () => {
+            try {
+              const symsParam = encodeURIComponent(JSON.stringify(missingBn.map(([, sym]) => sym)));
+              const r = await fetch(`https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${symsParam}`, {
+                signal: AbortSignal.timeout(5000),
+              });
+              if (!r.ok) return;
+              const arr = (await r.json()) as Array<{
+                symbol?: string;
+                openPrice?: string;
+                highPrice?: string;
+                lowPrice?: string;
+                lastPrice?: string;
+                priceChangePercent?: string;
+                priceChange?: string;
+                volume?: string;
+              }>;
+              if (!Array.isArray(arr)) return;
+              const bySym = new Map(arr.map((x) => [String(x.symbol || '').toUpperCase(), x]));
+              for (const [tv, bnSym] of missingBn) {
+                const row = bySym.get(bnSym);
+                const close = Number(row?.lastPrice || 0);
+                if (!Number.isFinite(close) || close <= 0) continue;
+                const open = Number(row?.openPrice || close);
+                const high = Number(row?.highPrice || close);
+                const low = Number(row?.lowPrice || close);
+                const chgPct = Number(row?.priceChangePercent || 0);
+                const chgAbs = Number(row?.priceChange || close - open);
+                const vol = Number(row?.volume || 0);
+                out.push({
+                  s: tv,
+                  d: [bnSym, bnSym, open, high, low, close, chgPct, chgAbs, 0, vol, null, null, null, null],
+                });
+              }
+            } catch {
+              // ignore Binance fallback error
+            }
+          })()
+        );
+      }
+
+      if (missingYf.length > 0) {
+        tasks.push(
+          (async () => {
+            try {
+              const r = await fetch('https://eshan6704-marketapi2.hf.space/fastinfo/table', {
+                signal: AbortSignal.timeout(6500),
+              });
+              if (!r.ok) return;
+              const json = (await r.json()) as {
+                rows?: Array<{
+                  symbol?: string;
+                  price?: string | number;
+                  prev_close?: string | number;
+                  change_pct?: string | number;
+                  day_high?: string | number;
+                  day_low?: string | number;
+                }>;
+              };
+              const rows = Array.isArray(json?.rows) ? json.rows : [];
+              const byYf = new Map(rows.map((x) => [String(x.symbol || '').toUpperCase(), x]));
+              for (const [tv, yfSym] of missingYf) {
+                const row = byYf.get(yfSym.toUpperCase());
+                const close = Number(row?.price || 0);
+                if (!Number.isFinite(close) || close <= 0) continue;
+                const prev = Number(row?.prev_close || close);
+                const chgPct =
+                  row?.change_pct != null && Number.isFinite(Number(row.change_pct))
+                    ? Number(row.change_pct)
+                    : prev > 0
+                      ? ((close - prev) / prev) * 100
+                      : 0;
+                const chgAbs = prev > 0 ? close - prev : 0;
+                const high = Number(row?.day_high || Math.max(close, prev));
+                const low = Number(row?.day_low || Math.min(close, prev));
+                out.push({
+                  s: tv,
+                  d: [yfSym, yfSym, prev, high, low, close, chgPct, chgAbs, 0, 0, null, null, null, null],
+                });
+              }
+            } catch {
+              // ignore fastinfo fallback error
+            }
+          })()
+        );
+      }
+
+      await Promise.all(tasks);
+      return out;
     };
 
     try {
@@ -3101,6 +3254,13 @@ async function startServer() {
           ]);
 
           const combined = [...g, ...f, ...fx, ...c];
+          if (combined.length < 25) {
+            const seen = new Set(combined.map((item) => item.s));
+            const fallbackRows = await fetchFallbackRows(seen);
+            if (fallbackRows.length > 0) {
+              combined.push(...fallbackRows);
+            }
+          }
           const fetchedAt = Date.now();
           if (combined.length > 0 || !SERVER_TV_TICKER_CACHE) {
             SERVER_TV_TICKER_CACHE = { at: fetchedAt, raw: combined };
@@ -3258,6 +3418,12 @@ async function startServer() {
     });
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApiApp();
+
   if (IS_PROD) {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir, { index: false, maxAge: '7d', immutable: true }));
@@ -3295,7 +3461,9 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

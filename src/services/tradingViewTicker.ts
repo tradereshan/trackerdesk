@@ -491,14 +491,15 @@ export async function fetchTradingViewTickerData(force = false): Promise<CachedT
     const res = await fetch(`/api/tv-ticker${force ? '?refresh=1' : ''}`, {
       cache: 'no-store',
     });
-    if (res.ok) {
+    const ctype = res.headers.get('content-type') || '';
+    if (res.ok && ctype.includes('application/json')) {
       const json = await res.json();
       if (Array.isArray(json?.data) && json.data.length > 0) {
         allRaw = json.data;
       }
     }
   } catch {
-    // fallback to proxying each scan path
+    // fallback to proxying each scan path or direct public feeds
   }
 
   if (!allRaw.length) {
@@ -521,7 +522,8 @@ export async function fetchTradingViewTickerData(force = false): Promise<CachedT
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url: targetUrl, body: bodyObj }),
         });
-        if (!res.ok) return [];
+        const ctype = res.headers.get('content-type') || '';
+        if (!res.ok || !ctype.includes('application/json')) return [];
         const data = await res.json();
         return Array.isArray(data?.data) ? data.data : [];
       } catch {
@@ -551,6 +553,108 @@ export async function fetchTradingViewTickerData(force = false): Promise<CachedT
     ]);
 
     allRaw = [...globalRaw, ...futRaw, ...fxRaw, ...coinRaw];
+  }
+
+  // Browser-direct fallback (for static deploys or if TradingView scanner is blocked/rate-limited)
+  if (allRaw.length < 20) {
+    const existingTv = new Set(allRaw.map((r) => r.s));
+    const missingCrypto = TV_MONITORED_TICKERS.filter((s) => s.chartSrc === 'bn' && !existingTv.has(s.tvTicker));
+    const missingOther = TV_MONITORED_TICKERS.filter((s) => s.chartSrc !== 'bn' && !existingTv.has(s.tvTicker));
+
+    const directTasks: Promise<void>[] = [];
+
+    if (missingCrypto.length > 0) {
+      directTasks.push(
+        (async () => {
+          try {
+            const syms = encodeURIComponent(JSON.stringify(missingCrypto.map((s) => s.chartSym)));
+            const r = await fetch(`https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${syms}`, {
+              cache: 'no-store',
+            });
+            if (!r.ok) return;
+            const arr = (await r.json()) as Array<{
+              symbol?: string;
+              openPrice?: string;
+              highPrice?: string;
+              lowPrice?: string;
+              lastPrice?: string;
+              priceChangePercent?: string;
+              priceChange?: string;
+              volume?: string;
+            }>;
+            if (!Array.isArray(arr)) return;
+            const bySym = new Map(arr.map((x) => [String(x.symbol || '').toUpperCase(), x]));
+            for (const spec of missingCrypto) {
+              const row = bySym.get(spec.chartSym.toUpperCase());
+              const close = Number(row?.lastPrice || 0);
+              if (!Number.isFinite(close) || close <= 0) continue;
+              const open = Number(row?.openPrice || close);
+              const high = Number(row?.highPrice || close);
+              const low = Number(row?.lowPrice || close);
+              const chgPct = Number(row?.priceChangePercent || 0);
+              const chgAbs = Number(row?.priceChange || close - open);
+              const vol = Number(row?.volume || 0);
+              allRaw.push({
+                s: spec.tvTicker,
+                d: [spec.chartSym, spec.name, open, high, low, close, chgPct, chgAbs, 0, vol, null, null, null, null],
+              });
+              existingTv.add(spec.tvTicker);
+            }
+          } catch {
+            // ignore direct Binance fallback error
+          }
+        })()
+      );
+    }
+
+    if (missingOther.length > 0) {
+      directTasks.push(
+        (async () => {
+          try {
+            const r = await fetch('https://eshan6704-marketapi2.hf.space/fastinfo/table', {
+              cache: 'no-store',
+            });
+            if (!r.ok) return;
+            const json = (await r.json()) as {
+              rows?: Array<{
+                symbol?: string;
+                price?: string | number;
+                prev_close?: string | number;
+                change_pct?: string | number;
+                day_high?: string | number;
+                day_low?: string | number;
+              }>;
+            };
+            const rows = Array.isArray(json?.rows) ? json.rows : [];
+            const bySym = new Map(rows.map((x) => [String(x.symbol || '').toUpperCase(), x]));
+            for (const spec of missingOther) {
+              const row = bySym.get(spec.chartSym.toUpperCase());
+              const close = Number(row?.price || 0);
+              if (!Number.isFinite(close) || close <= 0) continue;
+              const prev = Number(row?.prev_close || close);
+              const chgPct =
+                row?.change_pct != null && Number.isFinite(Number(row.change_pct))
+                  ? Number(row.change_pct)
+                  : prev > 0
+                    ? ((close - prev) / prev) * 100
+                    : 0;
+              const chgAbs = prev > 0 ? close - prev : 0;
+              const high = Number(row?.day_high || Math.max(close, prev));
+              const low = Number(row?.day_low || Math.min(close, prev));
+              allRaw.push({
+                s: spec.tvTicker,
+                d: [spec.chartSym, spec.name, prev, high, low, close, chgPct, chgAbs, 0, 0, null, null, null, null],
+              });
+              existingTv.add(spec.tvTicker);
+            }
+          } catch {
+            // ignore direct fastinfo fallback error
+          }
+        })()
+      );
+    }
+
+    await Promise.all(directTasks);
   }
 
   if (!allRaw.length && cachedSnapshot) {
@@ -624,7 +728,9 @@ export async function fetchTradingViewTickerData(force = false): Promise<CachedT
     at: now,
   };
 
-  cachedSnapshot = snapshot;
+  if (fastInfoRows.length > 0) {
+    cachedSnapshot = snapshot;
+  }
   return snapshot;
 }
 
