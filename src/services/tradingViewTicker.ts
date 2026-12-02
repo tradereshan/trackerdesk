@@ -1,4 +1,5 @@
 import { FastInfoRow, SymbolSource } from '../types';
+import { parseCSV } from '../utils/format';
 
 export type TickerCategory = 'indices' | 'futures' | 'crypto' | 'commodities' | 'forex';
 export type BreakoutStatus = 'BO_UP' | 'BO_DN' | 'NEAR_UP' | 'NEAR_DN' | 'RANGE';
@@ -615,40 +616,49 @@ export async function fetchTradingViewTickerData(force = false): Promise<CachedT
               cache: 'no-store',
             });
             if (!r.ok) return;
-            const json = (await r.json()) as {
-              rows?: Array<{
-                symbol?: string;
-                price?: string | number;
-                prev_close?: string | number;
-                change_pct?: string | number;
-                day_high?: string | number;
-                day_low?: string | number;
-              }>;
-            };
-            const rows = Array.isArray(json?.rows) ? json.rows : [];
-            const bySym = new Map(rows.map((x) => [String(x.symbol || '').toUpperCase(), x]));
+            const csvText = await r.text();
+            const parsed = parseCSV(csvText);
+            if (!Array.isArray(parsed) || !parsed.length) return;
+            const bySym = new Map(
+              parsed.map((x) => [String(x.symbol || '').trim().toUpperCase(), x])
+            );
             for (const spec of missingOther) {
               const row = bySym.get(spec.chartSym.toUpperCase());
               const close = Number(row?.price || 0);
               if (!Number.isFinite(close) || close <= 0) continue;
-              const prev = Number(row?.prev_close || close);
-              const chgPct =
-                row?.change_pct != null && Number.isFinite(Number(row.change_pct))
-                  ? Number(row.change_pct)
-                  : prev > 0
-                    ? ((close - prev) / prev) * 100
-                    : 0;
+              const prevRaw = Number(row?.prev_close || 0);
+              const prev = Number.isFinite(prevRaw) && prevRaw > 0 ? prevRaw : close;
+              const chgRaw =
+                row?.change_pct != null && row.change_pct !== '' ? Number(row.change_pct) : NaN;
+              const chgPct = Number.isFinite(chgRaw)
+                ? chgRaw
+                : prev > 0
+                  ? ((close - prev) / prev) * 100
+                  : 0;
               const chgAbs = prev > 0 ? close - prev : 0;
-              const high = Number(row?.day_high || Math.max(close, prev));
-              const low = Number(row?.day_low || Math.min(close, prev));
               allRaw.push({
                 s: spec.tvTicker,
-                d: [spec.chartSym, spec.name, prev, high, low, close, chgPct, chgAbs, 0, 0, null, null, null, null],
+                d: [
+                  spec.chartSym,
+                  spec.name,
+                  prev,
+                  Math.max(close, prev),
+                  Math.min(close, prev),
+                  close,
+                  chgPct,
+                  chgAbs,
+                  0,
+                  0,
+                  null,
+                  null,
+                  null,
+                  null,
+                ],
               });
               existingTv.add(spec.tvTicker);
             }
           } catch {
-            // ignore direct fastinfo fallback error
+            // ignore direct fastinfo CSV fallback error
           }
         })()
       );
