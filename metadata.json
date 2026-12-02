@@ -1,0 +1,6 @@
+{
+  "name": "TrackerDesk Pro",
+  "description": "Live market chart, technical pattern scanner, crypto movers, option chains, tick analysis, and stock screener.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

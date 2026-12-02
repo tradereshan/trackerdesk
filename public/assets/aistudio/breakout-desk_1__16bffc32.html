@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Breakout Desk</title>
+<style>
+:root{--bg:#f4f6fa;--card:#fff;--line:#e2e8f0;--tx:#0f172a;--mut:#64748b;--g:#15803d;--y:#a16207;--r:#dc2626;--b:#2563eb;--hov:#f1f5f9;--sel:#e8f0fe;--grid:#eef0f3}
+:root[data-theme=slate]{--bg:#27303f;--card:#323c4e;--line:#465268;--tx:#eef2f8;--mut:#a9b5c9;--g:#4ade80;--y:#facc15;--r:#fb7185;--b:#60a5fa;--hov:#3b465a;--sel:#43557a;--grid:#3d485c}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:13px system-ui,sans-serif;padding:8px;font-variant-numeric:tabular-nums}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 8px;margin-bottom:6px}
+.brand{font-weight:800;font-size:15px}label{color:var(--mut);display:flex;gap:4px;align-items:center;font-size:12px}
+select,input,button,textarea{background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:3px 7px;font:inherit;font-size:12px}
+input[type=number]{width:62px}button{cursor:pointer;font-weight:600}button:hover{border-color:var(--b)}button.pri{background:#2563eb;color:#fff;border-color:#2563eb}button:disabled{opacity:.5;cursor:default}
+.sp{margin-left:auto}#st,.mut{color:var(--mut);font-size:11px}#prog{height:2px;background:var(--b);width:0;transition:width .2s;margin-bottom:4px}
+.kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:6px;margin-bottom:6px}.kpi div{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:5px 10px}.kpi small{display:block;color:var(--mut);font-size:11px}.kpi b{font-size:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px;margin-bottom:6px}
+.main{display:block}.main>.card:first-child{padding:2px}.main>.card:first-child .ch,#ohlc,.main .lg{padding:0 6px}#pl>div:first-child{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:0 18px}
+.ch{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:4px}#ohlc{color:var(--mut);font-size:11px;min-height:15px}
+.lg{color:var(--mut);font-size:11px}.lg i{display:inline-block;width:12px;height:3px;margin:0 3px 3px 8px}
+.kv{display:flex;justify-content:space-between;gap:8px;padding:3px 0;border-bottom:1px dashed var(--line)}.kv span{color:var(--mut)}
+.warn{color:var(--r);font-weight:600;margin-top:6px;font-size:12px}
+.tabs{display:flex;gap:4px;margin-bottom:6px;flex-wrap:wrap}.tabs button.on{background:#2563eb;color:#fff;border-color:#2563eb}.pane{display:none}.pane.on{display:block}
+.wrap{overflow:auto;max-height:420px}table{border-collapse:collapse;width:100%;font-size:12px}th,td{padding:4px 8px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+th{position:sticky;top:0;background:var(--card);color:var(--mut);font-weight:600;font-size:11px;cursor:pointer;user-select:none;z-index:1}tr.row{cursor:pointer}tr.row:hover{background:var(--hov)}tr.row.sel{background:var(--sel)}
+.tag{padding:1px 7px;border-radius:99px;font-size:11px;font-weight:700}.VALID{background:#dcfce7;color:#166534}.WATCH{background:#fef9c3;color:#854d0e}.NEAR{background:#dbeafe;color:#1e40af}.FAKE{background:#fee2e2;color:#991b1b}
+.L{color:var(--g)}.S{color:var(--r)}.sc{display:inline-block;height:5px;border-radius:3px;vertical-align:middle;margin-right:6px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:4px 18px}.ck{display:flex;gap:6px;padding:2px 0}.ck i{font-style:normal;width:16px}.ck span{color:var(--mut);font-size:11px}
+.note{color:var(--mut);font-size:11px;line-height:1.6}textarea{width:100%;min-height:54px}
+</style></head><body>
+<div class="bar"><span class="brand">Breakout Desk</span>
+<label>TF <select id="tf"><option>15m</option><option selected>1h</option><option>4h</option><option>1d</option></select></label>
+<label>Group <select id="grp"><option>All</option><option>Crypto</option><option>Commodity</option></select></label>
+<label>Status <select id="fst"><option>All</option><option>VALID</option><option>WATCH</option><option>NEAR</option><option>FAKE</option></select></label>
+<label>Min score <input id="min" type="number" value="40"></label>
+<label>Min R:R <input id="mrr" type="number" value="0" step="0.5" min="0"></label>
+<input id="q" placeholder="Search symbol" size="12">
+<label><input id="sh" type="checkbox" checked>Shorts</label>
+<button id="go" class="pri">Scan</button>
+<label><input id="auto" type="checkbox">Auto on candle close</label><span id="cd" class="mut"></span>
+<span class="sp"></span><span id="st"></span><button id="thm">Theme</button></div>
+<div id="prog"></div>
+<div class="kpi" id="sum"></div>
+<div class="main"><div class="card" style="margin:0"><div class="ch"><span id="ct">Press Scan</span><span><label style="display:inline-flex">Bars <select id="bars"><option>60</option><option selected>110</option><option>180</option></select></label> <button id="best">Best setup</button></span></div><div id="ohlc"></div><div id="chart"></div>
+<div class="lg"><i style="background:#2563eb"></i>Level<i style="background:#6b7280"></i>Entry<i style="background:#dc2626"></i>Stop<i style="background:#16a34a"></i>Target<i style="background:#f59e0b"></i>EMA20<i style="background:#8b5cf6"></i>EMA50</div></div>
+<div class="card" style="margin:6px 0 0"><b>Trade planner</b>
+<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0"><label>Risk $ <input id="risk" type="number" value="2" step="0.5" min="0"></label><label>Leverage <input id="lev" type="number" value="10" min="1"></label><label>Fee %/side <input id="fee" type="number" value="0.05" step="0.01" min="0"></label></div>
+<div id="pl" class="mut">Select a setup.</div></div></div>
+<div class="card" style="margin-top:6px"><div class="tabs"><button data-p="scan" class="on">Scanner</button><button data-p="chk">Checks</button><button data-p="bt">Backtest</button><button data-p="log">Alert log</button><button data-p="set">Settings &amp; help</button><span class="sp"></span><button id="csv">Export CSV</button></div>
+<div class="pane on" id="p-scan"><div class="wrap"><table><thead><tr id="th"></tr></thead><tbody id="tb"></tbody></table></div></div>
+<div class="pane" id="p-chk"><div class="grid" id="ck"></div></div>
+<div class="pane" id="p-bt"><div class="ch"><span><button id="bt1" class="pri">Test charted symbol</button> <button id="bta">Test whole watchlist</button> <label style="display:inline-flex">Max hold (bars) <input id="hold" type="number" value="48" min="1"></label></span><span id="bts" class="mut"></span></div><div id="btk" class="kpi"></div><div id="bteq"></div><div class="wrap"><table id="btt"></table></div>
+<div class="note">Replays VALID signals on up to 1000 candles of the selected TF. Takes only signals whose breakout is the latest candle, enters at its close, exits at stop, target, or the max hold. If one candle touches both stop and target, the stop counts. One open trade per symbol and direction. Fees are included; slippage and funding are not. R = multiple of the amount risked. Past results do not predict future results, and fewer than about 30 trades is too little to judge.</div></div>
+<div class="pane" id="p-log"><div class="ch"><span><label style="display:inline-flex"><input id="snd" type="checkbox" checked>Sound</label> <button id="ntf">Enable browser notifications</button></span><button id="clr">Clear log</button></div><div class="wrap"><table id="lgt"></table></div></div>
+<div class="pane" id="p-set"><b>Watchlist</b> <span class="mut">(base symbols, space or comma separated; USDT pairs; spot is used first, then futures)</span><textarea id="wl"></textarea><button id="wlr">Reset to my list</button>
+<p class="note">Closed candles only. Score = weighted checks (level quality, close beyond level, volume, taker pressure, candle body, range expansion, squeeze, trend, higher-TF trend, BTC filter, RSI, ADX, extension, follow-through, room to target, past fakeouts, level age, MACD, relative strength, volatility contraction, freshness). VALID needs score ≥70 and no veto (volume ≥1× average, directional taker pressure ≥45%). If price closes back through the level, the setup is marked FAKE RISK. Shorts mirror the long logic. MTF dots show EMA trend on 15m / 1h / 4h / 1d (green up, red down, grey mixed). This filters weak breakouts; it does not guarantee a result.</p></div></div>
+<script>
+const $=s=>document.querySelector(s),BASES=['https://api.binance.com','https://data-api.binance.vision'],FB=['https://fapi.binance.com'];
+async function api(p,bases=BASES){for(const b of bases){try{const r=await fetch(b+p);if(r.ok)return await r.json()}catch(e){}}throw new Error('Binance API unreachable')}
+const ema=(a,p)=>{const k=2/(p+1);let e=a[0];return a.map((x,i)=>i?e=x*k+e*(1-k):e)};
+const sma=(a,i,p)=>{let s=0;for(let j=i-p+1;j<=i;j++)s+=a[j];return s/p};
+function wilder(a,p){const o=[];let s=0;a.forEach((x,i)=>{if(i<p){s+=x;if(i==p-1)o.push(s/p)}else o.push((o[o.length-1]*(p-1)+x)/p)});return o}
+function rsi(c){const g=[],l=[];for(let i=1;i<c.length;i++){const d=c[i]-c[i-1];g.push(d>0?d:0);l.push(d<0?-d:0)}const G=wilder(g,14),L=wilder(l,14);return 100-100/(1+G[G.length-1]/(L[L.length-1]||1e-12))}
+function adx(B,p=14){const tr=[],pd=[],md=[];for(let i=1;i<B.length;i++){const u=B[i].h-B[i-1].h,d=B[i-1].l-B[i].l;pd.push(u>d&&u>0?u:0);md.push(d>u&&d>0?d:0);tr.push(Math.max(B[i].h-B[i].l,Math.abs(B[i].h-B[i-1].c),Math.abs(B[i].l-B[i-1].c)))}
+const sm=a=>{const o=[];let s=0;a.forEach((x,i)=>{if(i<p){s+=x;if(i==p-1)o.push(s)}else o.push(o[o.length-1]-o[o.length-1]/p+x)});return o};
+const T=sm(tr),P=sm(pd),M=sm(md),pdi=P.map((x,i)=>100*x/T[i]),mdi=M.map((x,i)=>100*x/T[i]),dx=pdi.map((x,i)=>100*Math.abs(x-mdi[i])/(x+mdi[i]||1)),A=wilder(dx,p);
+return{adx:A[A.length-1],pdi:pdi[pdi.length-1],mdi:mdi[mdi.length-1]}}
+// dir=-1 mirrors prices so shorts reuse the long logic
+const prep=(raw,dir)=>raw.slice(0,-1).map(r=>({o:dir*+r[1],h:dir>0?+r[2]:-r[3],l:dir>0?+r[3]:-r[2],c:dir*+r[4],v:+r[5],b:dir>0?+r[9]:+r[5]-+r[9]}));
+function trendOf(B){const c=B.map(x=>x.c),e20=ema(c,20),e50=ema(c,50),n=c.length-1;return{ok:c[n]>e20[n]&&e20[n]>e50[n],c50:c[n]>e50[n],up:e50[n]>e50[n-5]}}
+function analyze(raw,hraw,btcOk,dir,riskUsd,btcRet){
+const B=prep(raw,dir),n=B.length;if(n<90)return null;
+const c=B.map(x=>x.c),tr=B.map((x,i)=>i?Math.max(x.h-x.l,Math.abs(x.h-c[i-1]),Math.abs(x.l-c[i-1])):x.h-x.l),A=wilder(tr,14),atr=i=>A[i-13],a=atr(n-1);
+const pv=[];for(let i=3;i<n-3;i++){let ok=1;for(let j=i-3;j<=i+3;j++)if(j!=i&&B[j].h>=B[i].h){ok=0;break}if(ok)pv.push(i)}
+let best=null;
+for(const i of pv){if(i>n-6)continue;const L=B[i].h,touches=pv.filter(q=>Math.abs(B[q].h-L)<=.5*a).length;let cand=null;
+for(let j=n-1;j>=n-4;j--){if(c[j]>L&&c[j-1]<=L){let mx=-Infinity;for(let q=i+1;q<j;q++)mx=Math.max(mx,B[q].h);if(mx<=L+.3*a){cand={k:j,brk:1};break}}}
+if(!cand&&c[n-1]<=L&&L-c[n-1]<=.6*a&&B.slice(i+1).every(x=>x.c<=L))cand={k:n-1,brk:0};
+if(!cand)continue;cand.L=L;cand.i=i;cand.t=touches;cand.rank=(cand.brk?1000:0)+touches*10+i/n-(cand.brk?0:(L-c[n-1])/a);
+if(!best||cand.rank>best.rank)best=cand}
+if(!best)return null;
+const{L,k,brk,t:touches}=best,bk=B[k],ak=atr(k),rng=(bk.h-bk.l)||1e-9,ck=[];let pts=0,max=0;
+const add=(name,m,f,note)=>{f=Math.max(0,Math.min(1,f));pts+=m*f;max+=m;ck.push({name,f,note})};
+const last=c[n-1];
+add('Level quality',10,touches>=3?1:touches==2?.8:.4,touches+' pivot touch(es) near level');
+const bey=(bk.c-L)/ak;add('Closed beyond level (not wick)',10,brk?(bey>=.15?1:.4):0,brk?bey.toFixed(2)+' ATR beyond':'no close beyond yet');
+const vol=sma(B.map(x=>x.v),k-1,20),vr=bk.v/vol;add('Volume vs 20-bar avg',12,vr>=1.5?1:vr>=1.2?.5:0,vr.toFixed(2)+'x (need ≥1.5x)');
+const tk=bk.b/bk.v;add('Buy-side pressure (taker)',5,tk>=.55?1:tk>=.5?.5:0,(tk*100).toFixed(0)+'% aggressive in direction');
+const body=Math.abs(bk.c-bk.o)/rng,pos=(bk.c-bk.l)/rng;add('Candle strength',8,body>=.55&&pos>=.7?1:body>=.4&&pos>=.6?.5:0,'body '+(body*100).toFixed(0)+'%, close at '+(pos*100).toFixed(0)+'% of range');
+add('Range expansion',6,rng/ak>=1.2?1:rng/ak>=.9?.5:0,(rng/ak).toFixed(2)+' ATR range');
+const w=[];for(let i=19;i<=k-1;i++){const m=sma(c,i,20);let s=0;for(let j=i-19;j<=i;j++)s+=(c[j]-m)**2;w.push(4*Math.sqrt(s/20)/Math.abs(m))}
+const ww=w.slice(-100),rk=ww.filter(x=>x<=ww[ww.length-1]).length/ww.length;add('Pre-break squeeze (BB width)',8,rk<=.35?1:rk<=.5?.5:0,'width percentile '+(rk*100).toFixed(0)+'% (low = coiled)');
+const tt=trendOf(B.slice(0,k+1));add('Trend (EMA20>EMA50, price>EMA50)',8,tt.ok?(tt.up?1:.7):tt.c50?.4:0,tt.ok?'aligned':'not aligned');
+const ht=trendOf(prep(hraw,dir));add('Higher-TF trend agrees',8,ht.ok?1:ht.c50?.4:0,ht.ok?'aligned':'against / mixed');
+if(btcOk!==null)add('BTC filter',5,btcOk?1:0,btcOk?'BTC supports direction':'BTC against direction');
+const R=rsi(c.slice(0,k+1));add('RSI room (55–78)',6,R>=55&&R<=78?1:R>78&&R<=84||R>=50&&R<55?.4:0,'RSI '+R.toFixed(0));
+const D=adx(B.slice(0,k+1));add('ADX ≥20 with +DI>-DI',6,D.adx>=20&&D.pdi>D.mdi?1:D.pdi>D.mdi?.4:0,'ADX '+D.adx.toFixed(0)+', +DI '+D.pdi.toFixed(0)+' / -DI '+D.mdi.toFixed(0));
+const failed=!!brk&&last<=L;
+const ext=(last-L)/a;add('Not extended (chasing)',6,!brk||failed?0:ext<=1.2?1:ext<=2?.4:0,brk?ext.toFixed(2)+' ATR above level':'n/a');
+const fol=k<n-1?(last>L&&last>=bk.c-.5*ak):null;add('Follow-through / holding',4,fol===null?.5:fol?1:0,fol===null?'breakout candle is the latest':fol?'holding above level':'fell back toward level');
+let fails=0;for(let i=best.i+1;i<k-1;i++)if(c[i]>L&&c.slice(i+1,i+4).some(x=>x<L))fails++;
+add('Few past fakeouts at level',4,fails==0?1:fails==1?.5:0,fails+' earlier failed break(s)');
+const e12=ema(c,12),e26=ema(c,26),ml=e12.map((v,i)=>v-e26[i]),sg=ema(ml,9),hs=ml.map((v,i)=>v-sg[i]);
+add('MACD momentum rising',5,hs[k]>0&&hs[k]>hs[k-1]?1:hs[k]>0?.5:0,'histogram '+(hs[k]>0?'supportive':'against')+(hs[k]>hs[k-1]?', rising':', fading'));
+if(btcRet!==null){const rs=c[n-1]/c[n-21]-1,d=dir*(rs-btcRet);add('Relative strength vs BTC (20 bars)',6,d>.02?1:d>0?.5:0,((rs-btcRet)*100).toFixed(1)+'% vs BTC')}
+const ac=atr(k-1)/atr(k-20);add('Volatility contraction before break',5,ac<=.85?1:ac<=1?.5:0,'ATR now / 20 bars ago = '+ac.toFixed(2));
+const lage=k-best.i;add('Level age (older = stronger)',4,lage>=30?1:lage>=15?.6:.2,lage+' bars old');
+const age=n-1-k;add('Freshness of breakout',4,!brk?.3:age<=1?1:age==2?.6:.3,brk?age+' bar(s) since break':'waiting for break');
+const entry=brk&&!failed?last:L,stop=brk?Math.min(bk.l,L-.5*ak):L-.8*a,risk=Math.max(entry-stop,1e-12);
+const up=pv.map(q=>B[q].h).filter(h=>h>entry+.5*a),nxt=up.length?Math.min(...up):null,target=nxt||entry+2*risk,rr=(target-entry)/risk;
+add('Room to next resistance (R:R)',8,rr>=2?1:rr>=1.2?.5:0,(nxt?'next level':'no overhead level')+', R:R '+rr.toFixed(1));
+const o0=Math.max(0,n-110),ea20=ema(c,20),ea50=ema(c,50),CH={cd:B.slice(o0).map(x=>[dir*x.o,dir>0?x.h:-x.l,dir>0?x.l:-x.h,dir*x.c,x.v]),e20:ea20.slice(o0).map(v=>dir*v),e50:ea50.slice(o0).map(v=>dir*v),k:k-o0,tl:pv.filter(q=>Math.abs(B[q].h-L)<=.5*a&&q>=o0).map(q=>q-o0)};
+const score=Math.round(pts/max*100);let st=brk?(score>=70?'VALID':score>=50?'WATCH':'FAKE'):'NEAR';
+if(failed)st='FAKE';
+const veto=brk&&(vr<1||tk<.45);if(veto&&st=='VALID')st='WATCH';
+return{dir,score,st,veto,ck,price:dir*last,level:dir*L,beyond:(last-L)/Math.abs(L)*100,passed:ck.filter(x=>x.f>=.7).length,total:ck.length,
+ch:CH,plan:{entry:dir*entry,stop:dir*stop,target:dir*target,rr,qty:riskUsd/Math.abs(entry-stop),brk,failed}}}
+const DEF='BTC SOL ZEC XRP LINK ETH BNB BCH UNI AVAX ADA LTC ATOM DOT ALGO DOGE XAUT XAG CL XPD XPT NATGAS';
+const COMSET=new Set('XAUT XAU PAXG XAG CL BZ XPD XPT NATGAS COPPER'.split(' '));
+const MS={'15m':9e5,'1h':36e5,'4h':144e5,'1d':864e5},HTF={'15m':'1h','1h':'4h','4h':'1d','1d':'1w'},TFS=['15m','1h','4h','1d'];
+const store={get(k,d){try{const v=localStorage.getItem('bd.'+k);return v===null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('bd.'+k,JSON.stringify(v))}catch(e){}}};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt=x=>{const a=Math.abs(x);return a>=100?x.toFixed(2):a>=1?x.toFixed(3):x.toPrecision(4)};
+const kl=(m,i,n)=>api(`${m.fut?'/fapi/v1':'/api/v3'}/klines?symbol=${m.s}&interval=${i}&limit=${n}`,m.fut?FB:BASES);
+let RES=[],ROWS=[],MKT={},SEL='',busy=0,btBusy=0,FAIL=[],MTF={},SORT={k:'st',d:1},LOG=store.get('log',[]),SEEN=new Set(store.get('seen',[])),nextAt=0,SCANNED='',actx=null;
+const key=x=>x.sym+'|'+x.dir;
+const watch=()=>[...new Set($('#wl').value.toUpperCase().split(/[\s,]+/).map(s=>s.replace(/[^A-Z0-9]/g,'').replace(/USDT$/,'')).filter(Boolean))];
+// resolve each base to a live spot pair, else a live USDT futures pair
+async function resolve(){let spot=[],fut=[],ft=[],pi=[];
+const opt=async p=>{try{return await api(p,FB)}catch(e){return[]}};
+const[a,b,c,d]=await Promise.all([api('/api/v3/ticker/24hr').catch(()=>[]),opt('/fapi/v1/exchangeInfo'),opt('/fapi/v1/ticker/24hr'),opt('/fapi/v1/premiumIndex')]);
+spot=a;fut=b.symbols||[];ft=c;pi=d;
+const sm=new Map(spot.filter(t=>+t.count>0&&Date.now()-t.closeTime<864e5).map(t=>[t.symbol,t])),fs=new Set(fut.filter(y=>y.status==='TRADING').map(y=>y.symbol)),fm=new Map(ft.map(t=>[t.symbol,t])),fr=new Map(pi.map(t=>[t.symbol,+t.lastFundingRate]));
+const out=[],miss=[];for(const base of watch()){const s=base+'USDT',isF=!sm.has(s);if(isF&&!fs.has(s)){miss.push(base);continue}const t=isF?fm.get(s):sm.get(s);out.push({base,s,fut:isF,g:COMSET.has(base)?'Commodity':'Crypto',chg:t?+t.priceChangePercent:null,qv:t?+t.quoteVolume:null,fund:fs.has(s)&&fr.has(s)?fr.get(s):null})}
+return{out,miss}}
+const trendState=raw=>{if(!raw||raw.length<60)return 0;if(trendOf(prep(raw,1)).ok)return 1;return trendOf(prep(raw,-1)).ok?-1:0};
+async function scan(){if(busy||btBusy)return;busy=1;$('#go').disabled=true;const tf=$('#tf').value,H=HTF[tf],sh=$('#sh').checked;
+try{$('#st').textContent='Loading markets…';$('#prog').style.width='3%';
+const{out,miss}=await resolve();if(!out.length)throw new Error('No watchlist symbol could be loaded');
+const btc=await kl({s:'BTCUSDT'},tf,200),bok={1:trendOf(prep(btc,1)).c50,'-1':trendOf(prep(btc,-1)).c50},bcl=btc.slice(0,-1).map(r=>+r[4]),bret=bcl[bcl.length-1]/bcl[bcl.length-21]-1;
+const res=[],mtf={},fail=[];let done=0,idx=0;
+const worker=async()=>{while(idx<out.length){const m=out[idx++];try{
+const need=[...new Set([...TFS,tf,H])],data={};
+await Promise.all(need.map(async i=>{try{data[i]=await kl(m,i,200)}catch(e){if(i==tf||i==H)throw e}}));
+mtf[m.base]=TFS.map(i=>trendState(data[i]));
+for(const d of sh?[1,-1]:[1]){const com=m.g=='Commodity',x=analyze(data[tf],data[H],com?null:bok[d],d,1,com||m.base=='BTC'?null:bret);
+if(x){Object.assign(x,{sym:m.base,grp:m.g,tf,chg:m.chg,fund:m.fund,qv:m.qv,fut:m.fut,mtf:mtf[m.base]});x.agree=mtf[m.base].filter(v=>v===d).length;x.bt=data[tf][data[tf].length-2-(x.ch.cd.length-1-x.ch.k)][0];res.push(x)}}}catch(e){fail.push(m.base)}
+$('#st').textContent=`Scanning ${++done}/${out.length}…`;$('#prog').style.width=done/out.length*100+'%'}};
+await Promise.all(Array.from({length:4},worker));
+if(fail.length==out.length)throw new Error('All candle requests failed');
+RES=res;MTF=mtf;FAIL=[...miss.map(s=>s+' (not found)'),...fail.map(s=>s+' (data failed)')];MKT={list:out,total:watch().length,ok:out.length-fail.length};SCANNED=tf;
+alerts();render();$('#st').textContent='Updated '+new Date().toLocaleTimeString()}
+catch(e){$('#st').textContent='Error: '+e.message+'. Open this file locally or host it; some networks block Binance.'}
+$('#prog').style.width='0';busy=0;$('#go').disabled=false}
+function beep(){try{actx=actx||new AudioContext();const o=actx.createOscillator(),g=actx.createGain();o.connect(g);g.connect(actx.destination);o.frequency.value=880;g.gain.value=.08;o.start();o.stop(actx.currentTime+.25)}catch(e){}}
+function alerts(){const min=+$('#min').value||0,mrr=+$('#mrr').value||0,nw=RES.filter(x=>x.st=='VALID'&&x.score>=min&&x.plan.rr>=mrr&&!SEEN.has([x.sym,x.dir,x.tf,x.bt].join('|')));
+if(!nw.length)return;for(const x of nw){SEEN.add([x.sym,x.dir,x.tf,x.bt].join('|'));LOG.unshift({t:Date.now(),sym:x.sym,dir:x.dir,tf:x.tf,score:x.score,entry:x.plan.entry,stop:x.plan.stop,target:x.plan.target,rr:x.plan.rr});
+try{if(Notification.permission=='granted')new Notification(`${x.sym} ${x.dir>0?'LONG':'SHORT'} VALID (${x.tf})`,{body:`Score ${x.score} · entry ${fmt(x.plan.entry)} · stop ${fmt(x.plan.stop)}`})}catch(e){}}
+LOG=LOG.slice(0,200);store.set('log',LOG);SEEN=new Set([...SEEN].slice(-500));store.set('seen',[...SEEN]);if($('#snd').checked)beep();drawLog()}
+function drawLog(){$('#lgt').innerHTML=LOG.length?'<thead><tr><th>Time</th><th>Symbol</th><th>Dir</th><th>TF</th><th>Score</th><th>Entry</th><th>Stop</th><th>Target</th><th>R:R</th></tr></thead><tbody>'+LOG.map(a=>`<tr><td>${new Date(a.t).toLocaleString()}</td><td><b>${esc(a.sym)}</b></td><td class="${a.dir>0?'L':'S'}">${a.dir>0?'LONG':'SHORT'}</td><td>${esc(a.tf)}</td><td>${+a.score}</td><td>${fmt(a.entry)}</td><td>${fmt(a.stop)}</td><td>${fmt(a.target)}</td><td>${a.rr.toFixed(1)}</td></tr>`).join('')+'</tbody>':'<tbody><tr><td class="mut">New VALID signals appear here.</td></tr></tbody>'}
+const ORD={VALID:0,WATCH:1,NEAR:2,FAKE:3};
+const COLS=[['sym','Symbol'],['dir','Dir'],['price','Price'],['chg','24h %'],['level','Level'],['beyond','Beyond'],['score','Score'],['st','Status'],['rr','R:R'],['agree','MTF 15m·1h·4h·1d'],['fund','Funding'],['qv','24h Vol'],['passed','Passed']];
+const val=(x,k)=>k=='st'?ORD[x.st]:k=='rr'?x.plan.rr:x[k]??-Infinity;
+const dot=v=>`<span style="color:${v>0?'var(--g)':v<0?'var(--r)':'var(--mut)'}">●</span>`;
+const big=v=>v==null?'–':v>=1e9?(v/1e9).toFixed(1)+'B':v>=1e6?(v/1e6).toFixed(1)+'M':(v/1e3).toFixed(0)+'K';
+const tag=x=>`<span class="tag ${x.st}">${x.st=='FAKE'?'FAKE RISK':x.st}${x.veto?' ⚠':''}</span>`;
+function render(){const min=+$('#min').value||0,mrr=+$('#mrr').value||0,g=$('#grp').value,f=$('#fst').value,q=$('#q').value.trim().toUpperCase();
+ROWS=RES.filter(x=>x.score>=min&&x.plan.rr>=mrr&&(g=='All'||x.grp==g)&&(f=='All'||x.st==f)&&x.sym.includes(q)).sort((a,b)=>{const u=val(a,SORT.k),v=val(b,SORT.k);return(u>v?1:u<v?-1:0)*SORT.d||b.score-a.score});
+const cnt=k=>RES.filter(x=>x.st==k).length,up=Object.values(MTF).filter(v=>v[1]>0).length,dn=Object.values(MTF).filter(v=>v[1]<0).length;
+$('#sum').innerHTML=SCANNED?[['Loaded',`${MKT.ok}/${MKT.total}`],['Valid',cnt('VALID')],['Watch',cnt('WATCH')],['Near breakout',cnt('NEAR')],['Fake risk',cnt('FAKE')],['1h breadth',`<span class="L">${up}▲</span> <span class="S">${dn}▼</span>`]].map(([a,b])=>`<div><small>${a}</small><b>${b}</b></div>`).join('')+(FAIL.length?`<div style="grid-column:1/-1"><small>Not loaded</small><span class="S">${esc(FAIL.join(', '))}</span></div>`:''):'';
+if(!ROWS.some(x=>key(x)==SEL))SEL=ROWS.length?key(ROWS[0]):'';
+$('#th').innerHTML=COLS.map(([k,n])=>`<th data-s="${k}">${n}${SORT.k==k?(SORT.d>0?' ▲':' ▼'):''}</th>`).join('');
+const col=s=>s>=70?'var(--g)':s>=50?'var(--y)':'var(--r)';
+$('#tb').innerHTML=ROWS.length?ROWS.map(x=>`<tr class="row${key(x)==SEL?' sel':''}" data-k="${key(x)}"><td><b>${x.sym}</b>${x.fut?' <small class="mut">PERP</small>':''}</td><td class="${x.dir>0?'L':'S'}">${x.dir>0?'LONG':'SHORT'}</td><td>${fmt(x.price)}</td><td class="${x.chg>=0?'L':'S'}">${x.chg==null?'–':x.chg.toFixed(2)}</td><td>${fmt(x.level)}</td><td>${x.beyond>0?'+':''}${x.beyond.toFixed(2)}%</td><td><span class="sc" style="width:${x.score*.5}px;background:${col(x.score)}"></span>${x.score}</td><td>${tag(x)}</td><td>${x.plan.rr.toFixed(1)}</td><td>${x.mtf.map(dot).join(' ')} <small class="mut">${x.agree}/4</small></td><td>${x.fund==null?'–':(x.fund*100).toFixed(4)+'%'}</td><td>${big(x.qv)}</td><td>${x.passed}/${x.total}</td></tr>`).join(''):`<tr><td colspan="13" class="mut">${SCANNED?'No setup matches the filters.':'Press Scan. Click a row to chart it.'}</td></tr>`;
+draw();planner()}
+const cur=()=>ROWS.find(r=>key(r)==SEL);
+function planner(){const x=cur();if(!x){$('#pl').innerHTML='Select a setup.';return}
+const p=x.plan,risk=Math.max(0,+$('#risk').value||0),lev=Math.max(1,+$('#lev').value||1),fee=Math.max(0,+$('#fee').value||0)/100;
+const dist=Math.abs(p.entry-p.stop),perUnit=dist+fee*(p.entry+p.stop),qty=risk/perUnit,notional=qty*p.entry,margin=notional/lev,gain=qty*(Math.abs(p.target-p.entry)-fee*(p.entry+p.target)),liq=p.entry*(1-x.dir/lev),unsafe=lev>1&&x.dir*(liq-p.stop)>=0;
+const kv=(a,b)=>`<div class="kv"><span>${a}</span><b>${b}</b></div>`;
+$('#pl').innerHTML=`<div style="color:var(--tx)">${kv(p.failed?'Failed break (if reclaimed)':p.brk?'Setup':'Setup (if it breaks)',x.sym+' '+(x.dir>0?'LONG':'SHORT'))}${kv('Entry',fmt(p.entry))}${kv('Stop',fmt(p.stop)+' ('+(dist/p.entry*100).toFixed(2)+'%)')}${kv('Target 1R',fmt(p.entry+x.dir*dist))}${kv('Final target',fmt(p.target))}${kv('R:R before fees',p.rr.toFixed(2))}${kv('Quantity',(qty>=1?qty.toFixed(2):qty.toPrecision(3))+' '+x.sym)}${kv('Position value','$'+notional.toFixed(2))}${kv('Margin at '+lev+'×','$'+margin.toFixed(2))}${kv('Loss at stop, with fees','$'+risk.toFixed(2))}${kv('Profit at target, after fees','$'+gain.toFixed(2))}${kv('Est. liquidation',lev>1?fmt(liq):'–')}</div>${unsafe?`<div class="warn">⚠ Estimated liquidation comes before your stop. At this stop distance, leverage must be below ${Math.floor(p.entry/dist)}×, and lower in practice.</div>`:''}${p.rr<1.5?'<div class="warn">⚠ Reward is under 1.5× risk.</div>':''}${x.veto?'<div class="warn">⚠ Vetoed from VALID: weak volume or opposing flow.</div>':''}<div class="mut" style="margin-top:6px">Liquidation is a rough isolated-margin estimate without maintenance margin, so the real one is closer to entry. It is not valid for cross margin. Check contract lot sizes on your exchange.</div>`}
+function draw(){const x=cur();$('#ohlc').textContent='';
+if(!x){$('#ct').textContent=SCANNED?'No setup to chart':'Press Scan';$('#chart').innerHTML='';$('#ck').innerHTML='<span class="mut">Select a setup.</span>';return}
+const N=+$('#bars').value,C=x.ch,off=Math.max(0,C.cd.length-N),cd=C.cd.slice(off),m=cd.length,bi=C.k-off,W=Math.floor($('#chart').clientWidth)||900,H=Math.max(440,innerHeight-90),pr=4,pt=18,vb=H-4,vt=vb-Math.round(H*.13),pb=vt-10,p=x.plan;
+let lo=Math.min(...cd.map(c=>c[2]),p.stop,x.level),hi=Math.max(...cd.map(c=>c[1]),p.stop,x.level);
+const mid=(hi+lo)/2,rg=hi-lo;if(Math.abs(p.target-mid)<=rg){hi=Math.max(hi,p.target);lo=Math.min(lo,p.target)}
+const pad=(hi-lo)*.05;hi+=pad;lo-=pad;
+const bw=(W-pr)/m,X=i=>bw*(i+.5),Y=v=>pt+(hi-v)/(hi-lo)*(pb-pt),mv=Math.max(...cd.map(c=>c[4]))||1;let s='';
+for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,y=Y(v);s+=`<line x1="0" x2="${W-pr}" y1="${y}" y2="${y}" style="stroke:var(--grid)"/>`}
+if(bi>=0)s+=`<rect x="${X(bi)-bw/2-1}" y="${pt-4}" width="${bw+2}" height="${vb-pt+4}" fill="#2563eb" opacity=".12"/><text x="${X(bi)}" y="${pt-6}" font-size="10" text-anchor="middle" fill="#2563eb">${p.brk?'BREAK':'NOW'}</text>`;
+cd.forEach((c,i)=>{const col=c[3]>=c[0]?'#16a34a':'#dc2626',x0=X(i),vh=c[4]/mv*(vb-vt);s+=`<line x1="${x0}" x2="${x0}" y1="${Y(c[1])}" y2="${Y(c[2])}" stroke="${col}"/><rect x="${x0-bw*.35}" y="${Y(Math.max(c[0],c[3]))}" width="${bw*.7}" height="${Math.max(1,Math.abs(Y(c[0])-Y(c[3])))}" fill="${col}"/><rect x="${x0-bw*.35}" y="${vb-vh}" width="${bw*.7}" height="${vh}" fill="${col}" opacity=".3"/>`});
+const pol=(a,col)=>`<polyline fill="none" stroke="${col}" stroke-width="1.3" points="${a.slice(off).map((v,i)=>X(i)+','+Y(v)).join(' ')}"/>`;
+s+=`<clipPath id="cp"><rect width="${W-pr}" height="${pb}"/></clipPath><g clip-path="url(#cp)">${pol(C.e20,'#f59e0b')}${pol(C.e50,'#8b5cf6')}</g>`;
+const hl=(v,col,lab,dash)=>{if(v<lo||v>hi)return'';const y=Y(v);return`<line x1="0" x2="${W-pr}" y1="${y}" y2="${y}" stroke="${col}" stroke-width="1.5" ${dash?'stroke-dasharray="6 4"':''}/><rect x="64" y="${y-8}" width="108" height="16" rx="3" fill="${col}"/><text x="69" y="${y+4}" font-size="10.5" fill="#fff">${lab} ${fmt(v)}</text>`};
+s+=hl(x.level,'#2563eb','Level')+hl(p.entry,'#6b7280','Entry',1)+hl(p.stop,'#dc2626','Stop',1)+hl(p.target,'#16a34a','Target',1);
+for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,y=Y(v);s+=`<text x="4" y="${y-3}" font-size="11" style="fill:var(--mut);stroke:var(--card)" stroke-width="3" paint-order="stroke">${fmt(v)}</text>`}
+C.tl.forEach(j=>{const i=j-off;if(i>=0)s+=`<circle cx="${X(i)}" cy="${Y(x.dir>0?cd[i][1]:cd[i][2])}" r="3.5" fill="#fff" stroke="#2563eb" stroke-width="1.5"/>`});
+s+=`<line id="xv" y1="${pt}" y2="${vb}" style="stroke:var(--mut)" stroke-dasharray="3 3" visibility="hidden"/>`;
+$('#chart').innerHTML=`<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block">${s}</svg>`;
+const svg=$('#chart').querySelector('svg');svg.onpointermove=e=>{const r=svg.getBoundingClientRect(),i=Math.floor((e.clientX-r.left)*W/r.width/bw);if(i<0||i>=m)return;const c=cd[i],l=svg.querySelector('#xv');l.setAttribute('x1',X(i));l.setAttribute('x2',X(i));l.setAttribute('visibility','visible');$('#ohlc').textContent=`${m-1-i} bars ago · O ${fmt(c[0])}  H ${fmt(c[1])}  L ${fmt(c[2])}  C ${fmt(c[3])}  Vol ${big(c[4])} · ${((c[3]/c[0]-1)*100).toFixed(2)}%`};
+$('#ct').innerHTML=`<b>${x.sym}</b> <span class="${x.dir>0?'L':'S'}">${x.dir>0?'LONG':'SHORT'}</span> · ${x.tf} · score <b>${x.score}</b> ${tag(x)}`;
+$('#ck').innerHTML=x.ck.map(c=>`<div class="ck"><i>${c.f>=.7?'✅':c.f>0?'🟡':'❌'}</i><div>${c.name}<br><span>${c.note}</span></div></div>`).join('')}
+// ---- backtest: replays the live engine bar by bar without look-ahead
+function simulate(raw,hraw,btc,m,tf,dir,hold,fee){const trades=[],ms=MS[tf],hms=tf=='1d'?6048e5:MS[HTF[tf]],closed=raw.slice(0,-1),com=m.g=='Commodity';
+const bi=new Map(btc.map((r,i)=>[r[0],i]));let h=0,free=0;
+for(let t=119;t<closed.length-1;t++){if(t<free)continue;const now=closed[t][0]+ms;while(h<hraw.length&&hraw[h][0]+hms<=now)h++;if(h<60)continue;
+let bok=null,bret=null;if(!com){const j=bi.get(closed[t][0]);if(j===undefined||j<60)continue;const w=btc.slice(Math.max(0,j-198),j+2);if(w[w.length-1][0]===closed[t][0])w.push(w[w.length-1]);bok=trendOf(prep(w,dir)).c50;if(m.base!='BTC')bret=+btc[j][4]/+btc[j-20][4]-1}
+// last element is a placeholder for the forming candle, which prep() drops
+const win=closed.slice(Math.max(0,t-198),t+1);win.push(closed[t]);const hw=hraw.slice(Math.max(0,h-99),h);hw.push(hw[hw.length-1]);
+const x=analyze(win,hw,bok,dir,1,bret);if(!x||x.st!='VALID'||x.ch.k!=x.ch.cd.length-1)continue;
+const{entry,stop,target}=x.plan,risk=Math.abs(entry-stop);if(!(risk>0))continue;let exit=null,why='',j=t+1;
+for(;j<closed.length&&j<=t+hold;j++){const o=+closed[j][1],hi=+closed[j][2],lo=+closed[j][3];if(dir>0?lo<=stop:hi>=stop){exit=dir>0?Math.min(o,stop):Math.max(o,stop);why='Stop';break}if(dir>0?hi>=target:lo<=target){exit=target;why='Target';break}}
+if(exit===null){if(j<=t+hold)break;j=t+hold;exit=+closed[j][4];why='Time'}
+trades.push({time:closed[t][0]+ms,sym:m.base,dir,score:x.score,entry,exit,why,bars:j-t,r:(dir*(exit-entry)-fee*(entry+exit))/risk});free=j}
+return trades}
+function btShow(tr,label){tr.sort((a,b)=>a.time-b.time);const n=tr.length;if(!n){$('#btk').innerHTML='';$('#bteq').innerHTML='';$('#btt').innerHTML=`<tbody><tr><td class="mut">${label}: no completed VALID trades in this history.</td></tr></tbody>`;return}
+let eq=0,peak=0,dd=0,gw=0,gl=0;const curve=[0];for(const t of tr){eq+=t.r;peak=Math.max(peak,eq);dd=Math.max(dd,peak-eq);curve.push(eq);t.r>0?gw+=t.r:gl-=t.r}
+$('#btk').innerHTML=[['Test',label],['Trades',n+(n<30?' (small sample)':'')],['Win rate',(tr.filter(t=>t.r>0).length/n*100).toFixed(0)+'%'],['Avg R / trade',(eq/n).toFixed(2)],['Total R',eq.toFixed(1)],['Profit factor',gl?(gw/gl).toFixed(2):'no losses'],['Max drawdown (R)',dd.toFixed(1)]].map(([a,b])=>`<div><small>${a}</small><b>${b}</b></div>`).join('');
+const lo=Math.min(...curve),hi=Math.max(...curve),Y=v=>76-(v-lo)/((hi-lo)||1)*68;
+$('#bteq').innerHTML=`<div class="mut">Cumulative R, trades in time order</div><svg viewBox="0 0 800 80" width="100%" preserveAspectRatio="none" height="80"><line x1="0" x2="800" y1="${Y(0)}" y2="${Y(0)}" style="stroke:var(--mut)" stroke-dasharray="4 4"/><polyline fill="none" stroke="${eq>=0?'#16a34a':'#dc2626'}" stroke-width="2" points="${curve.map((v,i)=>i/n*800+','+Y(v)).join(' ')}"/></svg>`;
+$('#btt').innerHTML='<thead><tr><th>Entry time</th><th>Symbol</th><th>Dir</th><th>Score</th><th>Entry</th><th>Exit</th><th>Reason</th><th>Bars</th><th>R</th></tr></thead><tbody>'+tr.slice().reverse().map(t=>`<tr><td>${new Date(t.time).toLocaleString()}</td><td>${t.sym}</td><td class="${t.dir>0?'L':'S'}">${t.dir>0?'LONG':'SHORT'}</td><td>${t.score}</td><td>${fmt(t.entry)}</td><td>${fmt(t.exit)}</td><td>${t.why}</td><td>${t.bars}</td><td class="${t.r>0?'L':'S'}">${t.r.toFixed(2)}</td></tr>`).join('')+'</tbody>'}
+async function backtest(all){if(busy||btBusy)return;const x=cur();if(!SCANNED||(!all&&!x)){$('#bts').textContent='Run a scan and select a setup first.';return}
+btBusy=1;$('#bt1').disabled=$('#bta').disabled=$('#go').disabled=true;
+const tf=SCANNED,hold=Math.max(1,Math.floor(+$('#hold').value||48)),fee=Math.max(0,+$('#fee').value||0)/100,list=all?MKT.list:MKT.list.filter(m=>m.base==x.sym),dirs=$('#sh').checked?[1,-1]:[1];
+try{const btc=await kl({s:'BTCUSDT'},tf,1000);let tr=[],bad=[],i=0;
+for(const m of list){$('#bts').textContent=`Testing ${m.base} (${++i}/${list.length})…`;try{const[r,h]=await Promise.all([kl(m,tf,1000),kl(m,HTF[tf],1000)]);for(const d of dirs){await new Promise(z=>setTimeout(z));tr=tr.concat(simulate(r,h,btc,m,tf,d,hold,fee))}}catch(e){bad.push(m.base)}}
+btShow(tr,(all?'Watchlist':list[0].base)+' '+tf);$('#bts').textContent=`Done. Fee ${(fee*100).toFixed(3)}% per side.${bad.length?' Failed: '+bad.join(', '):''}`}
+catch(e){$('#bts').textContent='Error: '+e.message}
+btBusy=0;$('#bt1').disabled=$('#bta').disabled=$('#go').disabled=false}
+function exportCsv(){if(!ROWS.length)return;const h='symbol,direction,timeframe,price,level,score,status,veto,rr,entry,stop,target,mtf_agree,change_24h,funding';
+const body=ROWS.map(x=>[x.sym,x.dir>0?'LONG':'SHORT',x.tf,x.price,x.level,x.score,x.st,x.veto,x.plan.rr.toFixed(2),x.plan.entry,x.plan.stop,x.plan.target,x.agree,x.chg??'',x.fund??''].join(','));
+const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([[h,...body].join('\n')],{type:'text/csv'}));a.download='breakout-scan.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+// settings persistence
+const SAVE=['tf','grp','min','mrr','sh','risk','lev','fee','bars','hold','snd','wl'];
+$('#wl').value=DEF;
+for(const id of SAVE){const e=$('#'+id),k=e.type=='checkbox'?'checked':'value',v=store.get(id,null);if(v!==null)e[k]=v;e.addEventListener('change',()=>store.set(id,e[k]))}
+document.documentElement.dataset.theme=store.get('theme','light');
+$('#thm').onclick=()=>{const t=document.documentElement.dataset.theme=='slate'?'light':'slate';document.documentElement.dataset.theme=t;store.set('theme',t)};
+$('#wlr').onclick=()=>{$('#wl').value=DEF;store.set('wl',DEF)};
+$('#go').onclick=scan;$('#min').oninput=$('#mrr').oninput=$('#q').oninput=render;$('#grp').onchange=$('#fst').onchange=render;$('#bars').onchange=draw;
+$('#risk').oninput=$('#lev').oninput=$('#fee').oninput=planner;
+$('#th').onclick=e=>{const h=e.target.closest('th');if(!h)return;const k=h.dataset.s;SORT={k,d:SORT.k==k?-SORT.d:(['sym','st','dir'].includes(k)?1:-1)};render()};
+$('#tb').onclick=e=>{const r=e.target.closest('tr.row');if(!r)return;SEL=r.dataset.k;document.querySelectorAll('#tb tr.row').forEach(z=>z.classList.toggle('sel',z===r));draw();planner()};
+$('#best').onclick=()=>{if(ROWS.length){SEL=key(ROWS.slice().sort((a,b)=>ORD[a.st]-ORD[b.st]||b.score-a.score)[0]);render()}};
+document.querySelectorAll('.tabs button[data-p]').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tabs button[data-p]').forEach(z=>z.classList.toggle('on',z===b));document.querySelectorAll('.pane').forEach(z=>z.classList.toggle('on',z.id=='p-'+b.dataset.p))});
+$('#bt1').onclick=()=>backtest(false);$('#bta').onclick=()=>backtest(true);$('#csv').onclick=exportCsv;
+$('#clr').onclick=()=>{LOG=[];store.set('log',LOG);drawLog()};
+$('#ntf').onclick=async()=>{try{$('#ntf').textContent='Notifications: '+await Notification.requestPermission()}catch(e){$('#ntf').textContent='Notifications unavailable here'}};
+// auto scan 5s after each candle close of the selected TF
+const planNext=()=>{const ms=MS[$('#tf').value];nextAt=(Math.floor((Date.now()-5000)/ms)+1)*ms+5000};
+$('#auto').onchange=e=>{if(e.target.checked){planNext();scan()}else $('#cd').textContent=''};
+$('#tf').addEventListener('change',planNext);
+setInterval(()=>{if(!$('#auto').checked)return;if(Date.now()>=nextAt){if(busy||btBusy)return;planNext();scan()}const s=Math.max(0,Math.round((nextAt-Date.now())/1000));$('#cd').textContent=`next ${Math.floor(s/3600)?Math.floor(s/3600)+'h ':''}${Math.floor(s%3600/60)}m ${s%60}s`},1000);
+window.addEventListener('resize',()=>{clearTimeout(window._rt);window._rt=setTimeout(draw,150)});
+drawLog();render();
+</script></body></html>

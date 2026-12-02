@@ -1,0 +1,189 @@
+import type { Auth, GoogleAuthProvider, User } from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
+
+export const SCOPES = ['https://www.googleapis.com/auth/spreadsheets'] as const;
+
+let isSigningIn = false;
+
+const TOKEN_KEY = 'cd-google-sheets-token-v1';
+const TOKEN_AT_KEY = 'cd-google-sheets-token-at-v1';
+const CONFIG_HINT_KEY = 'cd-gsheets-config-v1';
+const TOKEN_TTL_MS = 50 * 60 * 1000; // 50 minutes TTL
+
+let cachedAccessToken: string | null = (() => {
+  try {
+    const at = localStorage.getItem(TOKEN_AT_KEY);
+    const token = localStorage.getItem(TOKEN_KEY);
+    if (at && token && Date.now() - Number(at) < TOKEN_TTL_MS) {
+      return token;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+})();
+
+const saveToken = (token: string) => {
+  cachedAccessToken = token;
+  try {
+    localStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem(TOKEN_AT_KEY, String(Date.now()));
+  } catch {
+    // ignore
+  }
+};
+
+const removeToken = () => {
+  cachedAccessToken = null;
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(TOKEN_AT_KEY);
+  } catch {
+    // ignore
+  }
+};
+
+interface AuthRuntime {
+  auth: Auth;
+  provider: GoogleAuthProvider;
+  onAuthStateChanged: typeof import('firebase/auth').onAuthStateChanged;
+  signInWithPopup: typeof import('firebase/auth').signInWithPopup;
+  GoogleAuthProvider: typeof import('firebase/auth').GoogleAuthProvider;
+}
+
+let runtimePromise: Promise<AuthRuntime> | null = null;
+
+function loadAuthRuntime(): Promise<AuthRuntime> {
+  if (!runtimePromise) {
+    runtimePromise = Promise.all([
+      import('firebase/app'),
+      import('firebase/auth'),
+    ]).then(([fbApp, fbAuth]) => {
+      const app = fbApp.getApps().length
+        ? fbApp.getApp()
+        : fbApp.initializeApp(firebaseConfig);
+      const auth = fbAuth.getAuth(app);
+      const provider = new fbAuth.GoogleAuthProvider();
+      SCOPES.forEach((scope) => provider.addScope(scope));
+      provider.setCustomParameters({
+        prompt: 'select_account',
+      });
+      return {
+        auth,
+        provider,
+        onAuthStateChanged: fbAuth.onAuthStateChanged,
+        signInWithPopup: fbAuth.signInWithPopup,
+        GoogleAuthProvider: fbAuth.GoogleAuthProvider,
+      };
+    });
+  }
+  return runtimePromise;
+}
+
+function hasSavedSheetsSessionHint(): boolean {
+  if (cachedAccessToken) return true;
+  try {
+    return Boolean(localStorage.getItem(CONFIG_HINT_KEY));
+  } catch {
+    return false;
+  }
+}
+
+export const initGoogleAuth = (
+  onAuthSuccess?: (user: User, token: string) => void,
+  onAuthFailure?: (user: User | null) => void
+) => {
+  let cancelled = false;
+  let unsubAuth: (() => void) | null = null;
+  let idleId: number | null = null;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+
+  const start = () => {
+    loadAuthRuntime()
+      .then((rt) => {
+        if (cancelled) return;
+        unsubAuth = rt.onAuthStateChanged(rt.auth, (user: User | null) => {
+          if (user) {
+            const token = getGoogleAccessToken();
+            if (token) {
+              onAuthSuccess?.(user, token);
+            } else if (!isSigningIn) {
+              removeToken();
+              onAuthFailure?.(user);
+            }
+          } else {
+            removeToken();
+            onAuthFailure?.(null);
+          }
+        });
+      })
+      .catch(() => {
+        if (!cancelled) onAuthFailure?.(null);
+      });
+  };
+
+  if (hasSavedSheetsSessionHint()) {
+    start();
+  } else {
+    const ric = (window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    }).requestIdleCallback;
+    if (typeof ric === 'function') {
+      idleId = ric(start, { timeout: 3000 });
+    } else {
+      timerId = setTimeout(start, 2000);
+    }
+  }
+
+  return () => {
+    cancelled = true;
+    if (idleId !== null) {
+      const cancelRic = (window as unknown as { cancelIdleCallback?: (id: number) => void })
+        .cancelIdleCallback;
+      cancelRic?.(idleId);
+    }
+    if (timerId !== null) clearTimeout(timerId);
+    unsubAuth?.();
+  };
+};
+
+export const googleSignIn = async (): Promise<{ user: User; accessToken: string }> => {
+  try {
+    isSigningIn = true;
+    const rt = await loadAuthRuntime();
+    const result = await rt.signInWithPopup(rt.auth, rt.provider);
+    const credential = rt.GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Google sign-in completed, but no Sheets access token was returned.');
+    }
+    saveToken(credential.accessToken);
+    return { user: result.user, accessToken: credential.accessToken };
+  } finally {
+    isSigningIn = false;
+  }
+};
+
+export const getGoogleAccessToken = (): string | null => {
+  try {
+    const at = localStorage.getItem(TOKEN_AT_KEY);
+    const token = localStorage.getItem(TOKEN_KEY);
+    if (at && token && Date.now() - Number(at) < TOKEN_TTL_MS) {
+      cachedAccessToken = token;
+      return token;
+    }
+  } catch {
+    // ignore
+  }
+  return cachedAccessToken;
+};
+
+export const clearGoogleAccessToken = (): void => {
+  removeToken();
+};
+
+export const googleLogout = async (): Promise<void> => {
+  removeToken();
+  const rt = await loadAuthRuntime();
+  await rt.auth.signOut();
+};

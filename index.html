@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b0f17" />
+    <title>TrackerDesk Pro — Live Market Chart & Pattern Scanner</title>
+    <meta name="description" content="Live market chart, technical pattern scanner, crypto movers, option chains, tick analysis, NSE tools, and stock screener." />
+    <meta property="og:title" content="TrackerDesk Pro — Live Market Chart & Pattern Scanner" />
+    <meta property="og:description" content="Live market chart, technical pattern scanner, crypto movers, option chains, tick analysis, NSE tools, and stock screener." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="dns-prefetch" href="https://api.binance.com" />
+    <link rel="dns-prefetch" href="https://fapi.binance.com" />
+    <link rel="dns-prefetch" href="https://eshan6704-marketapi2.hf.space" />
+    <link rel="preconnect" href="https://api.binance.com" crossorigin />
+    <link rel="preconnect" href="https://eshan6704-marketapi2.hf.space" crossorigin />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('cd-theme');
+          var dark = t !== 'paper';
+          document.documentElement.classList.toggle('dark', dark);
+          document.documentElement.setAttribute('data-theme', dark ? 'slate' : 'paper');
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[var(--page)] text-[var(--text)] antialiased selection:bg-blue-600/20">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
