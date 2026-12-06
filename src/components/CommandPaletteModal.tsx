@@ -472,10 +472,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Global Command Palette"
-        className="w-full max-w-2xl rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden flex flex-col"
+        className="w-full max-w-2xl rounded-xl border border-[var(--line-strong)] bg-[var(--card)] shadow-2xl overflow-hidden flex flex-col"
       >
         {/* Search Header */}
-        <div className="flex items-center gap-2.5 px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex items-center gap-2.5 px-4 py-3 border-b border-[var(--line)]">
           <Search className="w-4 h-4 text-slate-400 shrink-0" />
           <input
             ref={inputRef}
@@ -496,31 +496,37 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         </div>
 
         {/* Interactive Scope Filters */}
-        <div className="flex flex-wrap items-center gap-1 px-3 py-2 border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/60 dark:bg-slate-950/40">
-          {(
-            [
-              { id: 'all', label: 'All' },
-              { id: 'symbols', label: 'Tickers' },
-              { id: 'views', label: 'Screens' },
-              { id: 'presets', label: 'Presets' },
-              { id: 'actions', label: 'Actions' },
-            ] as const
-          ).map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              onClick={() => setCat(c.id)}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold cursor-pointer transition-colors ${
-                cat === c.id
-                  ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-              }`}
-            >
-              {c.label}
-            </button>
-          ))}
-          <span className="ml-auto hidden sm:inline font-mono text-[10px] text-slate-400">
-            ↑↓ navigate · Enter run · Esc close
+        <div className="flex flex-wrap items-center gap-1.5 px-4 py-2 border-b border-[var(--line)] bg-[var(--card-subtle)]">
+          <div className="td-segmented">
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: 'symbols', label: 'Tickers' },
+                { id: 'views', label: 'Screens' },
+                { id: 'presets', label: 'Presets' },
+                { id: 'actions', label: 'Actions' },
+              ] as const
+            ).map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setCat(c.id)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                  cat === c.id
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+          <span className="ml-auto hidden sm:inline-flex items-center gap-1.5 text-[10px] text-slate-400">
+            <span className="td-kbd">↑↓</span>
+            <span>navigate</span>
+            <span className="td-kbd">↵</span>
+            <span>run</span>
+            <span className="td-kbd">Esc</span>
           </span>
         </div>
 

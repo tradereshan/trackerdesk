@@ -308,7 +308,10 @@ export type ViewId =
   | 'googleSheets'
   | 'toolsCalc'
   | 'backtest'
-  | 'correlationMatrix';
+  | 'correlationMatrix'
+  | 'networkLiqTracker'
+  | 'coinAnalysis'
+  | 'opportunityFinder';
 
 export type ChartLayoutMode = '1x1' | '2x1' | '2x2';
 

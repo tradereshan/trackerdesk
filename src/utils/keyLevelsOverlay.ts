@@ -1,7 +1,18 @@
 import { Candle, ExtraStats, MajorLevelAnalysisResult } from '../types';
+import { AxisLevelBadge } from './chartAxis';
 import { clamp, fp } from './format';
 
-export type KeyLevelKind = 'res' | 'sup' | 'bo_up' | 'bo_dn' | 'res_bo' | 'sup_bo';
+export type KeyLevelKind =
+  | 'res'
+  | 'sup'
+  | 'bo_up'
+  | 'bo_dn'
+  | 'bo_up_1'
+  | 'bo_up_2'
+  | 'bo_dn_1'
+  | 'bo_dn_2'
+  | 'res_bo'
+  | 'sup_bo';
 
 export interface ChartKeyLevel {
   kind: KeyLevelKind;
@@ -11,6 +22,59 @@ export interface ChartKeyLevel {
   triggered?: boolean;
   label: string;
   compactLabel: string;
+  levelIndex?: 1 | 2;
+}
+
+export function keyLevelsToAxisBadges(
+  levels: ChartKeyLevel[],
+  theme?: string,
+  upColor = '#22c55e',
+  downColor = '#ef4444'
+): AxisLevelBadge[] {
+  const boUp1Col = theme === 'slate' ? '#f59e0b' : '#d97706';
+  const boUp2Col = theme === 'slate' ? '#fbbf24' : '#b45309';
+  const boDn1Col = theme === 'slate' ? '#a855f7' : '#7c3aed';
+  const boDn2Col = theme === 'slate' ? '#c084fc' : '#9333ea';
+
+  return levels.map((lv) => {
+    const isLevel2 = lv.levelIndex === 2 || lv.kind === 'bo_up_2' || lv.kind === 'bo_dn_2';
+    const col =
+      lv.kind === 'res'
+        ? downColor
+        : lv.kind === 'sup'
+          ? upColor
+          : lv.kind === 'bo_up_2' || (lv.kind === 'bo_up' && isLevel2)
+            ? boUp2Col
+            : lv.kind === 'bo_dn_2' || (lv.kind === 'bo_dn' && isLevel2)
+              ? boDn2Col
+              : lv.kind === 'bo_up_1' || lv.kind === 'bo_up' || lv.kind === 'res_bo'
+                ? boUp1Col
+                : boDn1Col;
+
+    const tag =
+      lv.kind === 'bo_up_1'
+        ? 'BO1▲'
+        : lv.kind === 'bo_up_2'
+          ? 'BO2▲'
+          : lv.kind === 'bo_dn_1'
+            ? 'BO1▼'
+            : lv.kind === 'bo_dn_2'
+              ? 'BO2▼'
+              : lv.kind === 'res_bo'
+                ? 'R/BO1▲'
+                : lv.kind === 'sup_bo'
+                  ? 'S/BO1▼'
+                  : lv.kind === 'res'
+                    ? 'R'
+                    : 'S';
+
+    return {
+      price: lv.price,
+      color: col,
+      tag,
+      label: lv.compactLabel,
+    };
+  });
 }
 
 function rgbaHex(hex: string, alpha: number): string {
@@ -75,12 +139,23 @@ function findFractalSR(
   };
 }
 
+export interface BreakoutTargetLevel {
+  price: number;
+  touches: number;
+  triggered: boolean;
+}
+
 function findConsolidationBreakoutLevels(
   candles: Candle[],
   atr: number
-): { up: { price: number; touches: number; triggered: boolean } | null; dn: { price: number; touches: number; triggered: boolean } | null } {
+): {
+  up1: BreakoutTargetLevel | null;
+  up2: BreakoutTargetLevel | null;
+  dn1: BreakoutTargetLevel | null;
+  dn2: BreakoutTargetLevel | null;
+} {
   const n = candles.length;
-  if (n < 18) return { up: null, dn: null };
+  if (n < 18) return { up1: null, up2: null, dn1: null, dn2: null };
 
   const endIdx = n - 2; // exclude latest 2 forming/confirming bars
   const last = candles[n - 1];
@@ -88,51 +163,114 @@ function findConsolidationBreakoutLevels(
   const ref = prev.c || last.c || 1;
   const tol = Math.max(atr * 0.42, ref * 0.0025);
 
-  // Recent 30-bar prior swing ceiling & floor + multi-touch test across last 90 bars
-  const lookStart = Math.max(0, endIdx - 32);
-  let ceiling = -Infinity;
-  let floor = Infinity;
-  for (let i = lookStart; i < endIdx; i++) {
-    if (candles[i].h > ceiling) ceiling = candles[i].h;
-    if (candles[i].l < floor) floor = candles[i].l;
+  // Level 1: Recent 32-bar consolidation ceiling & floor
+  const lookStart1 = Math.max(0, endIdx - 32);
+  let ceiling1 = -Infinity;
+  let floor1 = Infinity;
+  for (let i = lookStart1; i < endIdx; i++) {
+    if (candles[i].h > ceiling1) ceiling1 = candles[i].h;
+    if (candles[i].l < floor1) floor1 = candles[i].l;
   }
 
-  let upTouches = 0;
-  let dnTouches = 0;
-  let lastUp = -10;
-  let lastDn = -10;
+  // Level 2: Broader 120-bar window for secondary ceiling & floor
+  const lookStart2 = Math.max(0, endIdx - 120);
+  let ceiling2 = -Infinity;
+  let floor2 = Infinity;
+
+  const higherPeaks: number[] = [];
+  const lowerTroughs: number[] = [];
+  for (let i = lookStart2; i < endIdx; i++) {
+    if (candles[i].h > ceiling1 + tol * 1.1) higherPeaks.push(candles[i].h);
+    if (candles[i].l < floor1 - tol * 1.1) lowerTroughs.push(candles[i].l);
+  }
+
+  if (higherPeaks.length > 0) {
+    higherPeaks.sort((a, b) => a - b);
+    ceiling2 = higherPeaks[Math.min(2, Math.floor(higherPeaks.length / 2))];
+    ceiling2 = Math.max(ceiling2, ceiling1 + Math.max(atr * 1.25, ceiling1 * 0.008));
+  } else if (Number.isFinite(ceiling1)) {
+    ceiling2 = ceiling1 + Math.max(atr * 1.618, ceiling1 * 0.016);
+  }
+
+  if (lowerTroughs.length > 0) {
+    lowerTroughs.sort((a, b) => b - a);
+    floor2 = lowerTroughs[Math.min(2, Math.floor(lowerTroughs.length / 2))];
+    floor2 = Math.min(floor2, floor1 - Math.max(atr * 1.25, floor1 * 0.008));
+  } else if (Number.isFinite(floor1)) {
+    floor2 = Math.max(floor1 * 0.05, floor1 - Math.max(atr * 1.618, floor1 * 0.016));
+  }
+
+  // Multi-touch tests across last 100 bars
+  let up1Touches = 0;
+  let up2Touches = 0;
+  let dn1Touches = 0;
+  let dn2Touches = 0;
+  let lastUp1 = -10;
+  let lastUp2 = -10;
+  let lastDn1 = -10;
+  let lastDn2 = -10;
   const histStart = Math.max(0, endIdx - 100);
+
   for (let i = histStart; i < endIdx; i++) {
+    const c = candles[i];
     if (
-      candles[i].h >= ceiling - tol * 0.8 &&
-      candles[i].h <= ceiling + tol * 0.65 &&
-      candles[i].c <= ceiling + tol * 0.25 &&
-      i - lastUp >= 2
+      c.h >= ceiling1 - tol * 0.8 &&
+      c.h <= ceiling1 + tol * 0.65 &&
+      c.c <= ceiling1 + tol * 0.25 &&
+      i - lastUp1 >= 2
     ) {
-      upTouches++;
-      lastUp = i;
+      up1Touches++;
+      lastUp1 = i;
     }
     if (
-      candles[i].l <= floor + tol * 0.8 &&
-      candles[i].l >= floor - tol * 0.65 &&
-      candles[i].c >= floor - tol * 0.25 &&
-      i - lastDn >= 2
+      Number.isFinite(ceiling2) &&
+      c.h >= ceiling2 - tol * 0.8 &&
+      c.h <= ceiling2 + tol * 0.65 &&
+      c.c <= ceiling2 + tol * 0.25 &&
+      i - lastUp2 >= 2
     ) {
-      dnTouches++;
-      lastDn = i;
+      up2Touches++;
+      lastUp2 = i;
+    }
+    if (
+      c.l <= floor1 + tol * 0.8 &&
+      c.l >= floor1 - tol * 0.65 &&
+      c.c >= floor1 - tol * 0.25 &&
+      i - lastDn1 >= 2
+    ) {
+      dn1Touches++;
+      lastDn1 = i;
+    }
+    if (
+      Number.isFinite(floor2) &&
+      c.l <= floor2 + tol * 0.8 &&
+      c.l >= floor2 - tol * 0.65 &&
+      c.c >= floor2 - tol * 0.25 &&
+      i - lastDn2 >= 2
+    ) {
+      dn2Touches++;
+      lastDn2 = i;
     }
   }
 
-  const upTriggered =
-    Number.isFinite(ceiling) &&
-    (last.c > ceiling || (prev.c > ceiling && prev.l <= ceiling + tol * 0.5));
-  const dnTriggered =
-    Number.isFinite(floor) &&
-    (last.c < floor || (prev.c < floor && prev.h >= floor - tol * 0.5));
+  const up1Triggered =
+    Number.isFinite(ceiling1) &&
+    (last.c > ceiling1 || (prev.c > ceiling1 && prev.l <= ceiling1 + tol * 0.5));
+  const up2Triggered =
+    Number.isFinite(ceiling2) &&
+    (last.c > ceiling2 || (prev.c > ceiling2 && prev.l <= ceiling2 + tol * 0.5));
+  const dn1Triggered =
+    Number.isFinite(floor1) &&
+    (last.c < floor1 || (prev.c < floor1 && prev.h >= floor1 - tol * 0.5));
+  const dn2Triggered =
+    Number.isFinite(floor2) &&
+    (last.c < floor2 || (prev.c < floor2 && prev.h >= floor2 - tol * 0.5));
 
   return {
-    up: Number.isFinite(ceiling) ? { price: ceiling, touches: Math.max(1, upTouches), triggered: upTriggered } : null,
-    dn: Number.isFinite(floor) ? { price: floor, touches: Math.max(1, dnTouches), triggered: dnTriggered } : null,
+    up1: Number.isFinite(ceiling1) ? { price: ceiling1, touches: Math.max(1, up1Touches), triggered: up1Triggered } : null,
+    up2: Number.isFinite(ceiling2) ? { price: ceiling2, touches: Math.max(1, up2Touches), triggered: up2Triggered } : null,
+    dn1: Number.isFinite(floor1) ? { price: floor1, touches: Math.max(1, dn1Touches), triggered: dn1Triggered } : null,
+    dn2: Number.isFinite(floor2) ? { price: floor2, touches: Math.max(1, dn2Touches), triggered: dn2Triggered } : null,
   };
 }
 
@@ -165,7 +303,7 @@ export function computeChartKeyLevels(params: {
   const nextRes = sr.above[0] ?? null;
   const nextSup = sr.below[0] ?? null;
 
-  // Pick strongest upside & downside breakout levels (prefer MajorLevel untouched breakout, fallback to structural consolidation breakout)
+  // Pick strongest upside & downside breakout levels
   const majorResBreakouts = (majorLevels?.levels || [])
     .filter((lv) => lv.side === 'res' && lv.price > lastPrice * 0.996)
     .sort((a, b) => {
@@ -200,43 +338,89 @@ export function computeChartKeyLevels(params: {
 
   const consBo = findConsolidationBreakoutLevels(candles, atr);
 
-  const bestUpMajor = majorResBreakouts[0] || null;
-  const bestDnMajor = majorSupBreakouts[0] || null;
+  // Level 1 Up
+  const boUpPrice1 =
+    consBo.up1 && consBo.up1.triggered
+      ? consBo.up1.price
+      : majorResBreakouts[0]
+        ? majorResBreakouts[0].price
+        : consBo.up1?.price ?? null;
+  const boUpProb1 = majorResBreakouts[0] && !consBo.up1?.triggered ? majorResBreakouts[0].breakoutProbPct : undefined;
+  const boUpTriggered1 = Boolean(consBo.up1?.triggered || (boUpPrice1 != null && lastPrice >= boUpPrice1));
 
-  const boUpPrice =
-    consBo.up && consBo.up.triggered
-      ? consBo.up.price
-      : bestUpMajor
-        ? bestUpMajor.price
-        : consBo.up?.price ?? null;
-  const boUpProb = bestUpMajor && !consBo.up?.triggered ? bestUpMajor.breakoutProbPct : undefined;
-  const boUpTriggered = Boolean(consBo.up?.triggered);
+  // Level 2 Up: higher than boUpPrice1 by at least mergeTol * 1.4
+  let boUpPrice2: number | null = null;
+  let boUpProb2: number | undefined = undefined;
+  let boUpTriggered2 = false;
 
-  const boDnPrice =
-    consBo.dn && consBo.dn.triggered
-      ? consBo.dn.price
-      : bestDnMajor
-        ? bestDnMajor.price
-        : consBo.dn?.price ?? null;
-  const boDnProb = bestDnMajor && !consBo.dn?.triggered ? bestDnMajor.breakoutProbPct : undefined;
-  const boDnTriggered = Boolean(consBo.dn?.triggered);
+  if (boUpPrice1 != null) {
+    const nextMajorRes = majorResBreakouts.find((lv) => lv.price > boUpPrice1! + mergeTol * 1.4);
+    if (nextMajorRes) {
+      boUpPrice2 = nextMajorRes.price;
+      boUpProb2 = nextMajorRes.breakoutProbPct;
+    } else if (consBo.up2 && consBo.up2.price > boUpPrice1 + mergeTol * 1.4) {
+      boUpPrice2 = consBo.up2.price;
+    } else {
+      const higherSr = sr.above.find((z) => z.p > boUpPrice1! + mergeTol * 1.4);
+      if (higherSr) {
+        boUpPrice2 = higherSr.p;
+      } else {
+        boUpPrice2 = boUpPrice1 + Math.max(atr * 1.618, boUpPrice1 * 0.018);
+      }
+    }
+    boUpTriggered2 = Boolean(boUpPrice2 != null && lastPrice >= boUpPrice2);
+  }
+
+  // Level 1 Down
+  const boDnPrice1 =
+    consBo.dn1 && consBo.dn1.triggered
+      ? consBo.dn1.price
+      : majorSupBreakouts[0]
+        ? majorSupBreakouts[0].price
+        : consBo.dn1?.price ?? null;
+  const boDnProb1 = majorSupBreakouts[0] && !consBo.dn1?.triggered ? majorSupBreakouts[0].breakoutProbPct : undefined;
+  const boDnTriggered1 = Boolean(consBo.dn1?.triggered || (boDnPrice1 != null && lastPrice <= boDnPrice1));
+
+  // Level 2 Down: lower than boDnPrice1 by at least mergeTol * 1.4
+  let boDnPrice2: number | null = null;
+  let boDnProb2: number | undefined = undefined;
+  let boDnTriggered2 = false;
+
+  if (boDnPrice1 != null) {
+    const nextMajorSup = majorSupBreakouts.find((lv) => lv.price < boDnPrice1! - mergeTol * 1.4);
+    if (nextMajorSup) {
+      boDnPrice2 = nextMajorSup.price;
+      boDnProb2 = nextMajorSup.breakoutProbPct;
+    } else if (consBo.dn2 && consBo.dn2.price < boDnPrice1 - mergeTol * 1.4) {
+      boDnPrice2 = consBo.dn2.price;
+    } else {
+      const lowerSr = sr.below.find((z) => z.p < boDnPrice1! - mergeTol * 1.4);
+      if (lowerSr) {
+        boDnPrice2 = lowerSr.p;
+      } else {
+        boDnPrice2 = Math.max(boDnPrice1 * 0.05, boDnPrice1 - Math.max(atr * 1.618, boDnPrice1 * 0.018));
+      }
+    }
+    boDnTriggered2 = Boolean(boDnPrice2 != null && lastPrice <= boDnPrice2);
+  }
 
   const out: ChartKeyLevel[] = [];
 
-  // Upside: Next Resistance & Upside Breakout (merge if within mergeTol)
-  const upSame = nextRes && boUpPrice != null && Math.abs(nextRes.p - boUpPrice) <= mergeTol;
+  // Upside: Next Resistance & Level 1 Breakout (merge if within mergeTol)
+  const upSame = nextRes && boUpPrice1 != null && Math.abs(nextRes.p - boUpPrice1) <= mergeTol;
   if (upSame && nextRes) {
     const pct = fmtDistPct(nextRes.p, lastPrice);
-    const probTxt = boUpProb != null ? ` · ${boUpProb}%` : '';
-    const trigTxt = boUpTriggered ? ' LIVE' : '';
+    const probTxt = boUpProb1 != null ? ` · ${boUpProb1}%` : '';
+    const trigTxt = boUpTriggered1 ? ' LIVE' : '';
     out.push({
       kind: 'res_bo',
       price: nextRes.p,
       touches: nextRes.touch,
-      breakoutProbPct: boUpProb,
-      triggered: boUpTriggered,
-      label: `NEXT R / BO ▲${trigTxt} ${fp(nextRes.p)} (${pct}${probTxt})`,
-      compactLabel: `R/BO▲ ${fp(nextRes.p)}`,
+      breakoutProbPct: boUpProb1,
+      triggered: boUpTriggered1,
+      label: `NEXT R / BO1 ▲${trigTxt} ${fp(nextRes.p)} (${pct}${probTxt})`,
+      compactLabel: boUpTriggered1 ? `R/BO1▲ LIVE` : `R/BO1▲ ${fp(nextRes.p)}`,
+      levelIndex: 1,
     });
   } else {
     if (nextRes) {
@@ -250,35 +434,55 @@ export function computeChartKeyLevels(params: {
         compactLabel: `R ${fp(nextRes.p)}`,
       });
     }
-    if (boUpPrice != null) {
-      const pct = fmtDistPct(boUpPrice, lastPrice);
-      const probTxt = boUpProb != null ? ` · ${boUpProb}%` : '';
-      const trigTxt = boUpTriggered ? ' LIVE' : '';
+    if (boUpPrice1 != null) {
+      const pct = fmtDistPct(boUpPrice1, lastPrice);
+      const probTxt = boUpProb1 != null ? ` · ${boUpProb1}%` : '';
+      const trigTxt = boUpTriggered1 ? ' LIVE' : '';
       out.push({
-        kind: 'bo_up',
-        price: boUpPrice,
-        breakoutProbPct: boUpProb,
-        triggered: boUpTriggered,
-        label: `BO ▲${trigTxt} ${fp(boUpPrice)} (${pct}${probTxt})`,
-        compactLabel: `BO▲ ${fp(boUpPrice)}`,
+        kind: 'bo_up_1',
+        price: boUpPrice1,
+        touches: consBo.up1?.touches,
+        breakoutProbPct: boUpProb1,
+        triggered: boUpTriggered1,
+        label: `BO1 ▲${trigTxt} ${fp(boUpPrice1)} (${pct}${probTxt})`,
+        compactLabel: boUpTriggered1 ? `BO1▲ LIVE` : `BO1▲ ${fp(boUpPrice1)}`,
+        levelIndex: 1,
       });
     }
   }
 
-  // Downside: Next Support & Downside Breakout/Breakdown (merge if within mergeTol)
-  const dnSame = nextSup && boDnPrice != null && Math.abs(nextSup.p - boDnPrice) <= mergeTol;
+  // Upside: Level 2 Breakout
+  if (boUpPrice2 != null && (!boUpPrice1 || boUpPrice2 > boUpPrice1 + mergeTol * 0.8)) {
+    const pct = fmtDistPct(boUpPrice2, lastPrice);
+    const probTxt = boUpProb2 != null ? ` · ${boUpProb2}%` : '';
+    const trigTxt = boUpTriggered2 ? ' LIVE' : '';
+    out.push({
+      kind: 'bo_up_2',
+      price: boUpPrice2,
+      touches: consBo.up2?.touches,
+      breakoutProbPct: boUpProb2,
+      triggered: boUpTriggered2,
+      label: `BO2 ▲${trigTxt} ${fp(boUpPrice2)} (${pct}${probTxt})`,
+      compactLabel: boUpTriggered2 ? `BO2▲ LIVE` : `BO2▲ ${fp(boUpPrice2)}`,
+      levelIndex: 2,
+    });
+  }
+
+  // Downside: Next Support & Level 1 Breakdown (merge if within mergeTol)
+  const dnSame = nextSup && boDnPrice1 != null && Math.abs(nextSup.p - boDnPrice1) <= mergeTol;
   if (dnSame && nextSup) {
     const pct = fmtDistPct(nextSup.p, lastPrice);
-    const probTxt = boDnProb != null ? ` · ${boDnProb}%` : '';
-    const trigTxt = boDnTriggered ? ' LIVE' : '';
+    const probTxt = boDnProb1 != null ? ` · ${boDnProb1}%` : '';
+    const trigTxt = boDnTriggered1 ? ' LIVE' : '';
     out.push({
       kind: 'sup_bo',
       price: nextSup.p,
       touches: nextSup.touch,
-      breakoutProbPct: boDnProb,
-      triggered: boDnTriggered,
-      label: `NEXT S / BO ▼${trigTxt} ${fp(nextSup.p)} (${pct}${probTxt})`,
-      compactLabel: `S/BO▼ ${fp(nextSup.p)}`,
+      breakoutProbPct: boDnProb1,
+      triggered: boDnTriggered1,
+      label: `NEXT S / BO1 ▼${trigTxt} ${fp(nextSup.p)} (${pct}${probTxt})`,
+      compactLabel: boDnTriggered1 ? `S/BO1▼ LIVE` : `S/BO1▼ ${fp(nextSup.p)}`,
+      levelIndex: 1,
     });
   } else {
     if (nextSup) {
@@ -292,19 +496,38 @@ export function computeChartKeyLevels(params: {
         compactLabel: `S ${fp(nextSup.p)}`,
       });
     }
-    if (boDnPrice != null) {
-      const pct = fmtDistPct(boDnPrice, lastPrice);
-      const probTxt = boDnProb != null ? ` · ${boDnProb}%` : '';
-      const trigTxt = boDnTriggered ? ' LIVE' : '';
+    if (boDnPrice1 != null) {
+      const pct = fmtDistPct(boDnPrice1, lastPrice);
+      const probTxt = boDnProb1 != null ? ` · ${boDnProb1}%` : '';
+      const trigTxt = boDnTriggered1 ? ' LIVE' : '';
       out.push({
-        kind: 'bo_dn',
-        price: boDnPrice,
-        breakoutProbPct: boDnProb,
-        triggered: boDnTriggered,
-        label: `BO ▼${trigTxt} ${fp(boDnPrice)} (${pct}${probTxt})`,
-        compactLabel: `BO▼ ${fp(boDnPrice)}`,
+        kind: 'bo_dn_1',
+        price: boDnPrice1,
+        touches: consBo.dn1?.touches,
+        breakoutProbPct: boDnProb1,
+        triggered: boDnTriggered1,
+        label: `BO1 ▼${trigTxt} ${fp(boDnPrice1)} (${pct}${probTxt})`,
+        compactLabel: boDnTriggered1 ? `BO1▼ LIVE` : `BO1▼ ${fp(boDnPrice1)}`,
+        levelIndex: 1,
       });
     }
+  }
+
+  // Downside: Level 2 Breakdown
+  if (boDnPrice2 != null && (!boDnPrice1 || boDnPrice2 < boDnPrice1 - mergeTol * 0.8)) {
+    const pct = fmtDistPct(boDnPrice2, lastPrice);
+    const probTxt = boDnProb2 != null ? ` · ${boDnProb2}%` : '';
+    const trigTxt = boDnTriggered2 ? ' LIVE' : '';
+    out.push({
+      kind: 'bo_dn_2',
+      price: boDnPrice2,
+      touches: consBo.dn2?.touches,
+      breakoutProbPct: boDnProb2,
+      triggered: boDnTriggered2,
+      label: `BO2 ▼${trigTxt} ${fp(boDnPrice2)} (${pct}${probTxt})`,
+      compactLabel: boDnTriggered2 ? `BO2▼ LIVE` : `BO2▼ ${fp(boDnPrice2)}`,
+      levelIndex: 2,
+    });
   }
 
   return out;
@@ -325,6 +548,7 @@ export interface DrawKeyLevelsOverlayParams {
   compact?: boolean;
   skipPlainSR?: boolean;
   avoidBoxes?: { y0: number; y1: number }[];
+  drawBadges?: boolean;
 }
 
 export function drawKeyLevelsOverlay({
@@ -342,11 +566,15 @@ export function drawKeyLevelsOverlay({
   compact = false,
   skipPlainSR = false,
   avoidBoxes,
+  drawBadges = true,
 }: DrawKeyLevelsOverlayParams): void {
   if (!levels.length || plotRightX - plotLeftX < 60) return;
 
-  const boUpCol = theme === 'slate' ? '#f59e0b' : '#d97706';
-  const boDnCol = theme === 'slate' ? '#a855f7' : '#7c3aed';
+  const boUp1Col = theme === 'slate' ? '#f59e0b' : '#d97706';
+  const boUp2Col = theme === 'slate' ? '#fbbf24' : '#b45309';
+  const boDn1Col = theme === 'slate' ? '#a855f7' : '#7c3aed';
+  const boDn2Col = theme === 'slate' ? '#c084fc' : '#9333ea';
+
   const placedBoxes: { y0: number; y1: number }[] = avoidBoxes ? [...avoidBoxes] : [];
 
   ctx.save();
@@ -361,72 +589,114 @@ export function drawKeyLevelsOverlay({
 
     const yLine = Math.round(yRaw) + 0.5;
     const isBreakout =
-      lv.kind === 'bo_up' || lv.kind === 'bo_dn' || lv.kind === 'res_bo' || lv.kind === 'sup_bo';
+      lv.kind === 'bo_up' ||
+      lv.kind === 'bo_dn' ||
+      lv.kind === 'bo_up_1' ||
+      lv.kind === 'bo_up_2' ||
+      lv.kind === 'bo_dn_1' ||
+      lv.kind === 'bo_dn_2' ||
+      lv.kind === 'res_bo' ||
+      lv.kind === 'sup_bo';
+
+    const isLevel2 = lv.levelIndex === 2 || lv.kind === 'bo_up_2' || lv.kind === 'bo_dn_2';
+
     const col =
       lv.kind === 'res'
         ? downColor
         : lv.kind === 'sup'
           ? upColor
-          : lv.kind === 'bo_up' || lv.kind === 'res_bo'
-            ? boUpCol
-            : boDnCol;
+          : lv.kind === 'bo_up_2' || (lv.kind === 'bo_up' && lv.levelIndex === 2)
+            ? boUp2Col
+            : lv.kind === 'bo_dn_2' || (lv.kind === 'bo_dn' && lv.levelIndex === 2)
+              ? boDn2Col
+              : lv.kind === 'bo_up_1' || lv.kind === 'bo_up' || lv.kind === 'res_bo'
+                ? boUp1Col
+                : boDn1Col;
 
-    // Horizontal level line spanning the chart plot
-    ctx.globalAlpha = isBreakout ? (lv.triggered ? 0.92 : 0.78) : 0.68;
+    // Horizontal level line starting from chart left boundary (plotLeftX) across to plotRightX
+    ctx.globalAlpha = isBreakout
+      ? lv.triggered
+        ? 0.95
+        : isLevel2
+          ? 0.8
+          : 0.88
+      : 0.68;
     ctx.strokeStyle = col;
-    ctx.lineWidth = isBreakout ? (compact ? 1.3 : 1.65) : compact ? 1.05 : 1.25;
-    ctx.setLineDash(isBreakout ? (lv.triggered ? [] : [7, 4]) : [5, 4]);
+    ctx.lineWidth = isBreakout
+      ? isLevel2
+        ? compact ? 1.15 : 1.4
+        : compact ? 1.35 : 1.7
+      : compact ? 1.05 : 1.25;
+
+    ctx.setLineDash(
+      isBreakout
+        ? lv.triggered
+          ? []
+          : isLevel2
+            ? [5, 3]
+            : [7, 4]
+        : [5, 4]
+    );
     ctx.beginPath();
-    ctx.moveTo(0, yLine);
-    ctx.lineTo(plotRightX, yLine);
+    ctx.moveTo(Math.round(plotLeftX) + 0.5, yLine);
+    ctx.lineTo(Math.round(plotRightX) + 0.5, yLine);
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Left-edge compact label tag aligned next to the inside-left price axis with vertical collision avoidance
-    const text = compact ? lv.compactLabel : lv.label;
-    const tw = Math.ceil(ctx.measureText(text).width + (compact ? 8 : 12));
-    const bh = compact ? 14 : 16;
-    const bx = Math.min(plotLeftX, Math.max(4, plotRightX - tw - 4));
-    const minY = plotTopY + 3;
-    const maxY = Math.max(minY, plotTopY + plotHeight - bh - 3);
-    const baseBy = clamp(yRaw - bh / 2, minY, maxY);
-    const step = bh + 3;
-    const preferDir = lv.kind === 'res' || lv.kind === 'bo_up' || lv.kind === 'res_bo' ? -1 : 1;
-    const hits = (candY: number) =>
-      placedBoxes.some((b) => !(candY + bh + 2 < b.y0 || candY - 2 > b.y1));
+    // Compact vertical axis label tag right at the left chart axis boundary (plotLeftX)
+    if (drawBadges) {
+      const text = lv.compactLabel;
+      const tw = Math.ceil(ctx.measureText(text).width + 8);
+      const bh = 14;
+      const bx = Math.max(2, Math.round(plotLeftX) - tw - 4);
+      const minY = plotTopY + 3;
+      const maxY = Math.max(minY, plotTopY + plotHeight - bh - 3);
+      const baseBy = clamp(yRaw - bh / 2, minY, maxY);
+      const step = bh + 2;
+      const preferDir =
+        lv.kind === 'res' ||
+        lv.kind === 'bo_up' ||
+        lv.kind === 'bo_up_1' ||
+        lv.kind === 'bo_up_2' ||
+        lv.kind === 'res_bo'
+          ? -1
+          : 1;
+      const hits = (candY: number) =>
+        placedBoxes.some((b) => !(candY + bh + 2 < b.y0 || candY - 2 > b.y1));
 
-    let by = baseBy;
-    if (hits(by)) {
-      let found = false;
-      for (let k = 1; k <= 8 && !found; k++) {
-        for (const dir of [preferDir, -preferDir]) {
-          const cand = clamp(baseBy + dir * k * step, minY, maxY);
-          if (!hits(cand)) {
-            by = cand;
-            found = true;
-            break;
+      let by = baseBy;
+      if (hits(by)) {
+        let found = false;
+        for (let k = 1; k <= 8 && !found; k++) {
+          for (const dir of [preferDir, -preferDir]) {
+            const cand = clamp(baseBy + dir * k * step, minY, maxY);
+            if (!hits(cand)) {
+              by = cand;
+              found = true;
+              break;
+            }
           }
         }
+        if (!found) {
+          by = clamp(baseBy + preferDir * step, minY, maxY);
+        }
       }
-      if (!found) {
-        by = clamp(baseBy + preferDir * step, minY, maxY);
-      }
+      placedBoxes.push({ y0: by, y1: by + bh });
+
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, tw, bh, 3);
+      ctx.fillStyle = rgbaHex(bgColor, 0.95);
+      ctx.fill();
+      ctx.strokeStyle = rgbaHex(col, isBreakout ? 0.92 : 0.75);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = col;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, bx + tw / 2, by + bh / 2 + 0.5);
     }
-    placedBoxes.push({ y0: by, y1: by + bh });
-
-    ctx.globalAlpha = 1;
-    ctx.beginPath();
-    ctx.roundRect(bx, by, tw, bh, 3);
-    ctx.fillStyle = rgbaHex(bgColor, 0.92);
-    ctx.fill();
-    ctx.strokeStyle = rgbaHex(col, isBreakout ? 0.9 : 0.72);
-    ctx.lineWidth = isBreakout ? 1.15 : 1;
-    ctx.stroke();
-
-    ctx.fillStyle = col;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, bx + tw / 2, by + bh / 2 + 0.5);
   }
 
   ctx.restore();

@@ -70,6 +70,8 @@ import { NotificationCenterPopover } from './components/NotificationCenterPopove
 import { WorkspacePresetsModal } from './components/WorkspacePresetsModal';
 import { Header } from './components/Header';
 import { NavigationDrawer } from './components/NavigationDrawer';
+import { WorkspaceSidebar } from './components/WorkspaceSidebar';
+import { SectionSubNav } from './components/SectionSubNav';
 import {
   ChartControlGroupId,
   ChartSettingsState,
@@ -117,8 +119,10 @@ const MarketNewsView = lazy(() =>
 const ForexCalendarView = lazy(() =>
   import('./components/ForexCalendarView').then((m) => ({ default: m.ForexCalendarView }))
 );
-const CryptoScannersHubView = lazy(() =>
-  import('./components/CryptoScannersHubView').then((m) => ({ default: m.CryptoScannersHubView }))
+const CryptoConsolidatedDashboardView = lazy(() =>
+  import('./components/CryptoConsolidatedDashboardView').then((m) => ({
+    default: m.CryptoConsolidatedDashboardView,
+  }))
 );
 const PriceForecastPanel = lazy(() =>
   import('./components/PriceForecastPanel').then((m) => ({ default: m.PriceForecastPanel }))
@@ -161,9 +165,40 @@ const GoogleSheetsSyncView = lazy(() =>
 );
 
 const ViewFallback = () => (
-  <div className="td-card p-6 flex items-center justify-center gap-2.5 text-xs text-slate-500 dark:text-slate-400">
-    <span className="w-3.5 h-3.5 rounded-full border-2 border-slate-300 dark:border-slate-700 border-t-blue-500 animate-spin" />
-    <span>Loading workspace module…</span>
+  <div className="space-y-4">
+    <div className="td-card p-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="space-y-2">
+        <div className="td-skeleton h-4 w-48" />
+        <div className="td-skeleton h-3 w-72" />
+      </div>
+      <div className="flex items-center gap-2">
+        <div className="td-skeleton h-8 w-24" />
+        <div className="td-skeleton h-8 w-28" />
+      </div>
+    </div>
+    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <div className="td-card p-4 space-y-2">
+        <div className="td-skeleton h-3 w-24" />
+        <div className="td-skeleton h-6 w-32" />
+        <div className="td-skeleton h-3 w-40" />
+      </div>
+      <div className="td-card p-4 space-y-2">
+        <div className="td-skeleton h-3 w-28" />
+        <div className="td-skeleton h-6 w-28" />
+        <div className="td-skeleton h-3 w-36" />
+      </div>
+      <div className="td-card p-4 space-y-2">
+        <div className="td-skeleton h-3 w-20" />
+        <div className="td-skeleton h-6 w-36" />
+        <div className="td-skeleton h-3 w-32" />
+      </div>
+    </div>
+    <div className="td-card p-4 space-y-2.5">
+      <div className="td-skeleton h-4 w-44" />
+      <div className="td-skeleton h-9 w-full" />
+      <div className="td-skeleton h-9 w-full" />
+      <div className="td-skeleton h-9 w-full" />
+    </div>
   </div>
 );
 
@@ -283,6 +318,19 @@ const DEFAULT_SETTINGS: ChartSettingsState = {
   showKC: false,
   showDC: false,
   dayLevelsOn: true,
+  refLevelsHidden: false,
+  todayOpenLevelsOn: false,
+  weekLevelsOn: false,
+  monthLevelsOn: false,
+  htfCandleLevelsOn: false,
+  htfCandleTf: 'auto',
+  prevDayLevelsOn: false,
+  prevWeekLevelsOn: false,
+  prevMonthLevelsOn: false,
+  prevHtfLevelsOn: false,
+  refOffscreenBadgesOn: true,
+  refMidZoneOn: true,
+  refPctAndBiasOn: true,
   swOn: false,
   chartPatternsOn: false,
   keyOnly: false,
@@ -399,6 +447,16 @@ function AppInner({
   const [nav, setNav] = useState<NavGroupId>('crypto');
   const [page, setPage] = useState<ViewId>('chart');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [railExpanded, setRailExpanded] = useState<boolean>(
+    () => readStorageString('cd-rail-expanded-v1', '0') === '1'
+  );
+  const handleToggleRail = useCallback(() => {
+    setRailExpanded((prev) => {
+      const next = !prev;
+      writeStorageString('cd-rail-expanded-v1', next ? '1' : '0');
+      return next;
+    });
+  }, []);
   const {
     hasPendingPush,
     diffSummary,
@@ -460,6 +518,12 @@ function AppInner({
   // Virtual Trade Simulator prefill symbol & optional chart levels
   const [simInitialTarget, setSimInitialTarget] = useState<SimPrefillTarget | null>(null);
 
+  // Active coin focused on the dedicated Individual Coin Analysis page
+  const [analysisSym, setAnalysisSym] = useState<string>(() => {
+    const cur = String(initialPrefs.symCrypto || 'BTCUSDT');
+    return cur.toUpperCase().endsWith('USDT') ? cur.toUpperCase() : 'BTCUSDT';
+  });
+
   // Chart settings & sessions — always load cleanly with zero indicators & zero analysis enabled
   const [settings, setSettings] = useState<ChartSettingsState>(() => ({
     ...DEFAULT_SETTINGS,
@@ -486,6 +550,20 @@ function AppInner({
         : { ...DEFAULT_SESSION_AXIS_MARKETS },
     macroEventsOn: initialPrefs.macroEventsOn === false ? false : true,
     keyLevelsOn: initialPrefs.keyLevelsOn === false ? false : true,
+    dayLevelsOn: initialPrefs.dayLevelsOn === false ? false : true,
+    refLevelsHidden: Boolean(initialPrefs.refLevelsHidden),
+    todayOpenLevelsOn: Boolean(initialPrefs.todayOpenLevelsOn),
+    weekLevelsOn: Boolean(initialPrefs.weekLevelsOn),
+    monthLevelsOn: Boolean(initialPrefs.monthLevelsOn),
+    htfCandleLevelsOn: Boolean(initialPrefs.htfCandleLevelsOn),
+    htfCandleTf: typeof initialPrefs.htfCandleTf === 'string' && initialPrefs.htfCandleTf ? initialPrefs.htfCandleTf : 'auto',
+    prevDayLevelsOn: Boolean(initialPrefs.prevDayLevelsOn),
+    prevWeekLevelsOn: Boolean(initialPrefs.prevWeekLevelsOn),
+    prevMonthLevelsOn: Boolean(initialPrefs.prevMonthLevelsOn),
+    prevHtfLevelsOn: Boolean(initialPrefs.prevHtfLevelsOn),
+    refOffscreenBadgesOn: initialPrefs.refOffscreenBadgesOn === false ? false : true,
+    refMidZoneOn: initialPrefs.refMidZoneOn === false ? false : true,
+    refPctAndBiasOn: initialPrefs.refPctAndBiasOn === false ? false : true,
     controlGroups:
       initialPrefs.controlGroups && typeof initialPrefs.controlGroups === 'object'
         ? {
@@ -700,6 +778,20 @@ function AppInner({
         sessionAxisMarkets: settings.sessionAxisMarkets,
         macroEventsOn: settings.macroEventsOn,
         keyLevelsOn: settings.keyLevelsOn,
+        dayLevelsOn: settings.dayLevelsOn,
+        refLevelsHidden: settings.refLevelsHidden,
+        todayOpenLevelsOn: settings.todayOpenLevelsOn,
+        weekLevelsOn: settings.weekLevelsOn,
+        monthLevelsOn: settings.monthLevelsOn,
+        htfCandleLevelsOn: settings.htfCandleLevelsOn,
+        htfCandleTf: settings.htfCandleTf,
+        prevDayLevelsOn: settings.prevDayLevelsOn,
+        prevWeekLevelsOn: settings.prevWeekLevelsOn,
+        prevMonthLevelsOn: settings.prevMonthLevelsOn,
+        prevHtfLevelsOn: settings.prevHtfLevelsOn,
+        refOffscreenBadgesOn: settings.refOffscreenBadgesOn,
+        refMidZoneOn: settings.refMidZoneOn,
+        refPctAndBiasOn: settings.refPctAndBiasOn,
         openingRangeOn: settings.openingRangeOn,
         cleanChart: settings.cleanChart,
         liveImbalanceOn: settings.liveImbalanceOn,
@@ -1242,6 +1334,7 @@ function AppInner({
         const mkt = explicitMkt || asset?.m || dataSource;
         if (mkt !== dataSource) setDataSource(mkt);
         setSymByMode((prev) => ({ ...prev, crypto: { sym: clean, src: 'bn' } }));
+        if (clean.toUpperCase().endsWith('USDT')) setAnalysisSym(clean.toUpperCase());
         if (explicitTf && TFS.includes(explicitTf as (typeof TFS)[number])) {
           setTf(explicitTf);
         } else if (src !== 'bn') {
@@ -1772,14 +1865,30 @@ function AppInner({
 
 
 
+      {/* Workspace Canvas: Desktop Collapsible Rail + Main Viewport */}
+      <div className="flex-1 flex min-w-0">
+        <WorkspaceSidebar
+          nav={nav}
+          page={page}
+          expanded={railExpanded}
+          onToggleExpand={handleToggleRail}
+          onSelect={handleSelectNav}
+        />
+
       {/* Main Content */}
       <main
         className={
           showMainChart
-            ? 'flex-1 max-w-full w-full mx-auto px-1 sm:px-2 py-1 sm:py-1.5 space-y-1.5'
-            : 'flex-1 max-w-[1600px] w-full mx-auto px-1.5 sm:px-4 py-1.5 sm:py-3.5 space-y-2 sm:space-y-4'
+            ? 'flex-1 min-w-0 max-w-full w-full mx-auto px-1.5 sm:px-3 py-1.5 sm:py-2 space-y-2'
+            : 'flex-1 min-w-0 max-w-[1600px] w-full mx-auto px-2 sm:px-5 py-2.5 sm:py-4 space-y-3 sm:space-y-4'
         }
       >
+        <SectionSubNav
+          nav={nav}
+          page={page}
+          compact={showMainChart}
+          onSelectView={handleSelectView}
+        />
         <Suspense fallback={<ViewFallback />}>
         {/* A · TradingView Market Scanner + Selected Index Heatmap + Macro Radar */}
         {page === 'tvMarket' && (
@@ -2197,17 +2306,30 @@ function AppInner({
           );
         })()}
 
-        {/* B · Crypto Scanners Hub (AI Scanner, Level Breakout & Breakout Desk) */}
-        {page === 'cryptoScanners' && (
-          <CryptoScannersHubView
+        {/* B · Unified Crypto Research, Liquidations, Opportunity Finder & Individual Analysis */}
+        {(page === 'cryptoScanners' ||
+          page === 'networkLiqTracker' ||
+          page === 'opportunityFinder' ||
+          page === 'coinAnalysis') && (
+          <CryptoConsolidatedDashboardView
             theme={theme}
+            initialTab={
+              page === 'opportunityFinder'
+                ? 'opportunity'
+                : page === 'coinAnalysis'
+                  ? 'individual'
+                  : 'consolidated'
+            }
+            activeSym={page === 'coinAnalysis' ? analysisSym : sym}
             onSelectSymbol={(s, targetSrc, explicitTf, explicitMkt) => {
               handleSelectSymbol(s, targetSrc, explicitMkt, explicitTf);
+              setPage('chart');
             }}
             onSimulateSymbol={(prefill) => {
               setSimInitialTarget(prefill);
               handleSelectNav('tools', 'simulator');
             }}
+            onOpenIndividualPage={(s) => setAnalysisSym(s)}
             onToast={pushToast}
           />
         )}
@@ -2395,6 +2517,7 @@ function AppInner({
         )}
         </Suspense>
       </main>
+      </div>
 
       {/* Bottom Live Market Ticker + Global Price Alert Monitor */}
       <GlobalSimAlertWatcher snapshotRows={snapshot.rows} onToast={pushToast} />
@@ -2421,13 +2544,14 @@ function AppInner({
 
       {/* Subtle Toast Stack (replaces window.alert / native dialogs) */}
       {toasts.length > 0 && (
-        <div className="fixed bottom-9 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
+        <div className="fixed bottom-10 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
           {toasts.map((t) => (
             <div
               key={t.id}
-              className="pointer-events-auto px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg text-xs font-medium text-slate-800 dark:text-slate-100"
+              className="pointer-events-auto px-3.5 py-2.5 rounded-xl border border-[var(--line-strong)] bg-[var(--card)] shadow-xl text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center gap-2"
             >
-              {t.msg}
+              <span className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0" />
+              <span>{t.msg}</span>
             </div>
           ))}
         </div>

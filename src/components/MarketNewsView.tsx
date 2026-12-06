@@ -160,7 +160,7 @@ export const MarketNewsView: React.FC<MarketNewsViewProps> = ({ onSelectSymbol }
       {/* Category Filter Bar + Quick Chart Links */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--line)]">
         <div
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+          className="td-segmented flex-wrap"
           role="tablist"
           aria-label="News market focus"
         >
@@ -176,13 +176,13 @@ export const MarketNewsView: React.FC<MarketNewsViewProps> = ({ onSelectSymbol }
                 onClick={() => setCategory(tab.id)}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                    ? 'bg-blue-600 text-white font-semibold'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
                 {tab.label}
                 {typeof count === 'number' && count > 0 && (
-                  <span className="ml-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                  <span className={`ml-1.5 font-mono text-[11px] tabular-nums ${active ? 'text-blue-100' : 'text-slate-400'}`}>
                     {count}
                   </span>
                 )}
@@ -199,7 +199,7 @@ export const MarketNewsView: React.FC<MarketNewsViewProps> = ({ onSelectSymbol }
               key={t.id}
               type="button"
               onClick={() => onSelectSymbol(t.benchmark!.sym, t.benchmark!.src)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 font-mono text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--line)] text-slate-700 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 font-mono text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
               <TrendingUp className="w-3 h-3" />
               <span>{t.benchmark!.tag}</span>
@@ -237,11 +237,11 @@ export const MarketNewsView: React.FC<MarketNewsViewProps> = ({ onSelectSymbol }
           {Array.from({ length: 8 }).map((_, i) => (
             <div
               key={i}
-              className="p-3.5 rounded-lg border border-slate-200/80 dark:border-slate-800/80 space-y-2 animate-pulse"
+              className="p-3.5 rounded-lg border border-[var(--line)] bg-[var(--card-subtle)] space-y-2"
             >
-              <div className="h-3 w-40 bg-slate-200 dark:bg-slate-800 rounded" />
-              <div className="h-4 w-full bg-slate-200 dark:bg-slate-800 rounded" />
-              <div className="h-4 w-3/4 bg-slate-200 dark:bg-slate-800 rounded" />
+              <div className="td-skeleton h-3 w-40" />
+              <div className="td-skeleton h-4 w-full" />
+              <div className="td-skeleton h-4 w-3/4" />
             </div>
           ))}
         </div>

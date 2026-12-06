@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   ChevronDown,
   ChevronUp,
+  Coins,
   Flame,
+  Globe2,
   RefreshCw,
+  TrendingUp,
   X,
   Zap,
 } from 'lucide-react';
@@ -110,13 +114,16 @@ function breakoutTag(status?: BreakoutStatus, onWhiteBg = false) {
   return null;
 }
 
-const CATEGORY_META: Record<TickerCategory | 'special', { title: string; icon: string }> = {
-  special: { title: 'Breakout / Breakdown Watch', icon: '⚡' },
-  indices: { title: 'Global Indices', icon: '🌐' },
-  futures: { title: 'Index Futures', icon: '🔮' },
-  crypto: { title: 'Crypto', icon: '🪙' },
-  commodities: { title: 'Commodities', icon: '🛢️' },
-  forex: { title: 'Forex & Currencies', icon: '💱' },
+const CATEGORY_META: Record<
+  TickerCategory | 'special',
+  { title: string; Icon: React.ComponentType<{ className?: string }> }
+> = {
+  special: { title: 'Breakout / Breakdown Watch', Icon: Zap },
+  indices: { title: 'Global Indices', Icon: Globe2 },
+  futures: { title: 'Index Futures', Icon: TrendingUp },
+  crypto: { title: 'Crypto', Icon: Coins },
+  commodities: { title: 'Commodities', Icon: Flame },
+  forex: { title: 'Forex & Currencies', Icon: ArrowLeftRight },
 };
 
 export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
@@ -512,10 +519,12 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
       key={copyKey}
       className="flex items-center min-w-[calc(100vw-3rem)] shrink-0 pr-3"
     >
-      {liveStripCategories.map(({ cat, meta, list }, catIdx) => (
+      {liveStripCategories.map(({ cat, meta, list }, catIdx) => {
+        const CatIcon = meta.Icon;
+        return (
         <React.Fragment key={`${copyKey}-${cat}`}>
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold tracking-wider uppercase text-blue-600 dark:text-blue-400 bg-blue-500/10 shrink-0 select-none mx-1">
-            <span>{meta.icon}</span>
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-mono font-bold tracking-wider uppercase text-blue-600 dark:text-blue-400 shrink-0 select-none mx-1">
+            <CatIcon className="w-3 h-3 shrink-0" />
             <span>{meta.title}</span>
           </span>
 
@@ -527,29 +536,29 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
             <span className="inline-block w-px h-3.5 bg-[var(--line)] self-center mx-1.5 shrink-0 opacity-60" />
           )}
         </React.Fragment>
-      ))}
+        );
+      })}
     </div>
   );
 
   return (
     <aside
-      className="td-ticker sticky bottom-0 z-30 w-full border-t border-[var(--line)] bg-[var(--surface)] select-none shadow-lg"
+      className="td-ticker sticky bottom-0 z-30 w-full border-t border-[var(--line-strong)] bg-[var(--surface)]/95 backdrop-blur-sm select-none"
       aria-label="Live market ticker and breakdown monitor"
     >
       {/* Expandable Market Breakdown Drawer */}
       {breakdownOpen && (
-        <div className="border-b border-[var(--line)] bg-[var(--surface)]/98 backdrop-blur-md px-3 sm:px-6 py-4 max-h-[70vh] overflow-y-auto space-y-4 animate-in slide-in-from-bottom duration-200">
+        <div className="border-b border-[var(--line)] bg-[var(--surface)]/98 backdrop-blur-md px-3 sm:px-6 py-4 max-h-[70vh] overflow-y-auto space-y-4">
           {/* Header Row */}
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--line)]">
-            <div className="flex items-center gap-2">
-              <span className="p-1.5 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400">
-                <Flame className="w-4 h-4" />
-              </span>
+            <div className="flex items-center gap-2.5">
+              <Flame className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
               <div>
-                <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-2">
                   <span>Market Breakdown &amp; Global Momentum</span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-600/10 text-blue-600 dark:text-blue-400 font-medium">
-                    TradingView Scanner Data
+                  <span aria-hidden="true" className="text-slate-400 font-normal">·</span>
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 font-medium">
+                    TradingView Scanner Feed
                   </span>
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -613,12 +622,12 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
             </div>
           </div>
 
-          {/* Breadth & Sentiment Meter Bar */}
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-            <div className="p-3 rounded-xl border border-[var(--line)] bg-slate-50/50 dark:bg-slate-900/40 space-y-1.5">
+          {/* Breadth & Sentiment Summary Strip (single-elevation divided grid) */}
+          <div className="td-card grid grid-cols-1 md:grid-cols-4 divide-y md:divide-y-0 md:divide-x divide-[var(--line)] overflow-hidden">
+            <div className="p-3.5 space-y-1.5">
               <div className="flex items-center justify-between text-xs font-semibold">
                 <span className="text-slate-500 dark:text-slate-400">Market Sentiment</span>
-                <span className={breakdownStats.upPct >= 50 ? 'text-emerald-600' : 'text-rose-600'}>
+                <span className={`font-mono tabular-nums ${breakdownStats.upPct >= 50 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                   {breakdownStats.upPct.toFixed(0)}% Bullish
                 </span>
               </div>
@@ -632,16 +641,16 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
                   style={{ width: `${100 - breakdownStats.upPct}%` }}
                 />
               </div>
-              <div className="flex justify-between text-[10px] font-mono text-slate-400">
-                <span>{breakdownStats.up} Advancing ▲</span>
-                <span>{breakdownStats.down} Declining ▼</span>
+              <div className="flex justify-between text-[10px] font-mono text-slate-400 tabular-nums">
+                <span>{breakdownStats.up} Advancing</span>
+                <span>{breakdownStats.down} Declining</span>
               </div>
             </div>
 
-            <div className="p-3 rounded-xl border border-[var(--line)] bg-slate-50/50 dark:bg-slate-900/40 space-y-1">
-              <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold">Active Breakouts (BO↑)</span>
+            <div className="p-3.5 space-y-1">
+              <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold">Active Breakouts</span>
               <div className="flex items-center gap-2">
-                <span className="text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                <span className="text-lg font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
                   {breakdownStats.breakouts}
                 </span>
                 <span className="text-[11px] text-slate-400 font-mono">Surging past resistance</span>
@@ -651,10 +660,10 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
               </div>
             </div>
 
-            <div className="p-3 rounded-xl border border-[var(--line)] bg-slate-50/50 dark:bg-slate-900/40 space-y-1">
-              <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold">Active Breakdowns (BD↓)</span>
+            <div className="p-3.5 space-y-1">
+              <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold">Active Breakdowns</span>
               <div className="flex items-center gap-2">
-                <span className="text-lg font-bold font-mono text-rose-600 dark:text-rose-400">
+                <span className="text-lg font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400">
                   {breakdownStats.breakdowns}
                 </span>
                 <span className="text-[11px] text-slate-400 font-mono">Dropping below support</span>
@@ -664,14 +673,12 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
               </div>
             </div>
 
-            <div className="p-3 rounded-xl border border-[var(--line)] bg-slate-50/50 dark:bg-slate-900/40 space-y-1">
+            <div className="p-3.5 space-y-1">
               <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold">Feed Status</span>
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  {statusMsg}
-                </span>
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                {statusMsg}
               </div>
-              <div className="text-[10px] font-mono text-slate-400">
+              <div className="text-[10px] font-mono text-slate-400 tabular-nums">
                 {lastFetchedAt > 0
                   ? `Updated ${new Date(lastFetchedAt).toLocaleTimeString()} · ${breakdownStats.total} assets`
                   : 'Fetching initial snapshot…'}
@@ -684,7 +691,7 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
             <button
               type="button"
               onClick={() => setSelectedBreakdownCat('all')}
-              className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                 selectedBreakdownCat === 'all'
                   ? 'bg-blue-600 text-white'
                   : 'border border-[var(--line)] text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -694,21 +701,22 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
             </button>
             {(['indices', 'futures', 'crypto', 'commodities', 'forex'] as TickerCategory[]).map((cat) => {
               const meta = CATEGORY_META[cat];
+              const CatIcon = meta.Icon;
               const count = itemsByCategory[cat]?.length || 0;
               return (
                 <button
                   key={cat}
                   type="button"
                   onClick={() => setSelectedBreakdownCat(cat)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                     selectedBreakdownCat === cat
                       ? 'bg-blue-600 text-white'
                       : 'border border-[var(--line)] text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
-                  <span>{meta.icon}</span>
+                  <CatIcon className="w-3.5 h-3.5 shrink-0" />
                   <span>{meta.title}</span>
-                  <span className="text-[10px] font-mono opacity-70">({count})</span>
+                  <span className="text-[10px] font-mono opacity-75 tabular-nums">({count})</span>
                 </button>
               );
             })}

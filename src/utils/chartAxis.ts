@@ -20,6 +20,8 @@ export interface InsideAxisLayout {
 export interface AxisLevelBadge {
   price: number;
   color: string;
+  tag?: string;
+  label?: string;
 }
 
 export function computeNicePriceTicks(pMin: number, pMax: number, maxTicks = 7): number[] {
@@ -66,6 +68,7 @@ export function measureInsideLeftAxis(params: {
   formatPrice: (p: number) => string;
   explicitLevels?: number[];
   badgePrices?: number[];
+  levelBadges?: AxisLevelBadge[];
   maxTicks?: number;
 }): InsideAxisLayout {
   const {
@@ -77,6 +80,7 @@ export function measureInsideLeftAxis(params: {
     formatPrice,
     explicitLevels,
     badgePrices,
+    levelBadges,
     maxTicks = 7,
   } = params;
 
@@ -88,7 +92,7 @@ export function measureInsideLeftAxis(params: {
         ? Math.ceil(ctx.measureText(formatPrice(currentPrice)).width + 18)
         : 60;
     return {
-      axisWidth: clamp(fallbackW, 54, 110),
+      axisWidth: clamp(fallbackW, 58, 126),
       pMin: 0,
       pMax: 0,
       ticks: explicitLevels && explicitLevels.length ? explicitLevels : [],
@@ -109,7 +113,14 @@ export function measureInsideLeftAxis(params: {
     const w = ctx.measureText(formatPrice(t)).width;
     if (w > maxTextW) maxTextW = w;
   }
-  if (badgePrices && badgePrices.length) {
+  if (levelBadges && levelBadges.length) {
+    for (const lb of levelBadges) {
+      if (!Number.isFinite(lb.price)) continue;
+      const text = lb.label || (lb.tag ? `${lb.tag} ${formatPrice(lb.price)}` : formatPrice(lb.price));
+      const w = ctx.measureText(text).width;
+      if (w > maxTextW) maxTextW = w;
+    }
+  } else if (badgePrices && badgePrices.length) {
     for (const bp of badgePrices) {
       if (!Number.isFinite(bp)) continue;
       const w = ctx.measureText(formatPrice(bp)).width;
@@ -127,7 +138,7 @@ export function measureInsideLeftAxis(params: {
   ctx.restore();
 
   return {
-    axisWidth: clamp(Math.ceil(maxTextW + 18), 54, 116),
+    axisWidth: clamp(Math.ceil(maxTextW + 18), 58, 128),
     pMin,
     pMax,
     ticks,
@@ -180,6 +191,7 @@ export function drawInsideLeftAxis(params: {
       hoverPrice: hoverPrice != null && Number.isFinite(hoverPrice) ? hoverPrice : null,
       formatPrice,
       explicitLevels,
+      levelBadges,
       badgePrices: levelBadges?.map((b) => b.price),
       maxTicks,
     });
@@ -215,26 +227,49 @@ export function drawInsideLeftAxis(params: {
   const resolvedBadges: { y: number; by: number; txt: string; color: string }[] = [];
   if (levelBadges && levelBadges.length) {
     const pillH = 15;
-    for (const lb of levelBadges) {
-      if (!Number.isFinite(lb.price)) continue;
-      const yRaw = series.priceToCoordinate(lb.price);
-      if (yRaw == null || !Number.isFinite(yRaw) || yRaw < 2 || yRaw > plotHeight - 2) continue;
+    const items = levelBadges
+      .filter((lb) => Number.isFinite(lb.price))
+      .map((lb) => {
+        const yRaw = series.priceToCoordinate(lb.price);
+        const txt = lb.label || (lb.tag ? `${lb.tag} ${formatPrice(lb.price)}` : formatPrice(lb.price));
+        return { lb, yRaw, txt };
+      })
+      .filter((item) => item.yRaw != null && Number.isFinite(item.yRaw) && item.yRaw! >= 2 && item.yRaw! <= plotHeight - 2)
+      .sort((a, b) => a.yRaw! - b.yRaw!);
+
+    for (const item of items) {
+      const yRaw = item.yRaw!;
       let by = clamp(yRaw - pillH / 2, 2, Math.max(2, plotHeight - pillH - 2));
-      for (let stepTry = 0; stepTry < 4; stepTry++) {
+      for (let stepTry = 0; stepTry < 14; stepTry++) {
         const hit = resolvedBadges.some((b) => !(by + pillH + 2 < b.by || by - 2 > b.by + pillH));
         if (!hit) break;
-        by = clamp(
-          by + pillH + 2 <= plotHeight - pillH - 2 ? by + pillH + 2 : by - (pillH + 2),
-          2,
-          Math.max(2, plotHeight - pillH - 2)
-        );
+        const dir = stepTry % 2 === 0 ? 1 : -1;
+        const step = Math.floor(stepTry / 2) + 1;
+        by = clamp(yRaw - pillH / 2 + dir * step * (pillH + 2), 2, Math.max(2, plotHeight - pillH - 2));
       }
       resolvedBadges.push({
         y: yRaw,
         by,
-        txt: formatPrice(lb.price),
-        color: lb.color,
+        txt: item.txt,
+        color: item.lb.color,
       });
+    }
+  }
+
+  const livePillH = 16;
+  let liveBy =
+    liveY != null && currentPrice != null && Number.isFinite(currentPrice)
+      ? clamp(liveY - livePillH / 2, 2, Math.max(2, plotHeight - livePillH - 2))
+      : null;
+
+  // Anti-collision: Ensure live price pill and reference level badges are both visible
+  if (liveBy != null && liveY != null) {
+    for (let stepTry = 0; stepTry < 10; stepTry++) {
+      const hit = resolvedBadges.some((b) => !(liveBy! + livePillH + 2 < b.by || liveBy! - 2 > b.by + 15));
+      if (!hit) break;
+      const dir = stepTry % 2 === 0 ? 1 : -1;
+      const step = Math.floor(stepTry / 2) + 1;
+      liveBy = clamp((liveY - livePillH / 2) + dir * step * (livePillH + 2), 2, Math.max(2, plotHeight - livePillH - 2));
     }
   }
 
@@ -256,7 +291,7 @@ export function drawInsideLeftAxis(params: {
     ctx.stroke();
 
     // Avoid overlapping with live price pill, hover price pill, or color-coded line value pills
-    if (liveY != null && Math.abs(y - liveY) < 17) continue;
+    if (liveBy != null && Math.abs(y - (liveBy + livePillH / 2)) < 16) continue;
     if (hy != null && Math.abs(y - hy) < 17) continue;
     if (resolvedBadges.some((b) => Math.abs(y - (b.by + bh / 2)) < 16)) continue;
 
@@ -273,7 +308,7 @@ export function drawInsideLeftAxis(params: {
     ctx.fillText(label, 9, by + bh / 2 + 0.5);
   }
 
-  // Draw color-coded reference line value badges on the left vertical axis
+  // Draw color-coded reference line value badges on the left vertical axis (on top of axis price labels)
   if (resolvedBadges.length) {
     const pillH = 15;
     ctx.font = '800 9.5px "JetBrains Mono", monospace';
@@ -296,23 +331,21 @@ export function drawInsideLeftAxis(params: {
   }
 
   // Draw live current price pill inside the left vertical axis
-  if (liveY != null && currentPrice != null && Number.isFinite(currentPrice)) {
+  if (liveBy != null && currentPrice != null && Number.isFinite(currentPrice)) {
     const txt = formatPrice(currentPrice);
     ctx.font = '700 10px "JetBrains Mono", monospace';
     const tw = Math.ceil(ctx.measureText(txt).width + 10);
-    const pillH = 16;
-    const by = clamp(liveY - pillH / 2, 2, Math.max(2, plotHeight - pillH - 2));
     const pillCol = isUp ? colors.up : colors.down;
 
     ctx.beginPath();
-    ctx.roundRect(4, by, tw, pillH, 3);
+    ctx.roundRect(4, liveBy, tw, livePillH, 3);
     ctx.fillStyle = pillCol;
     ctx.fill();
 
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(txt, 9, by + pillH / 2 + 0.5);
+    ctx.fillText(txt, 9, liveBy + livePillH / 2 + 0.5);
   }
 
   // Draw crosshair hover price pill inside the left vertical axis

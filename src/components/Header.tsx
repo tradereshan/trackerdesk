@@ -634,19 +634,29 @@ export const Header: React.FC<HeaderProps> = React.memo(({
     sheetStatus === 'expired';
 
   return (
-    <header className="border-b border-[var(--line)] bg-[var(--surface)] px-2 sm:px-3 h-10 sm:h-11 flex items-center justify-between gap-1.5 sm:gap-2.5 sticky top-0 z-30">
-      {/* Left: Workspace Nav + Integrated Symbol Selector Bar + View Mode */}
-      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+    <header className="border-b border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-sm px-2 sm:px-3.5 h-11 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-30">
+      {/* Left: Brand + Mobile Menu + Integrated Symbol Selector Bar */}
+      <div className="flex items-center gap-2 min-w-0 flex-1">
         <button
           type="button"
           onClick={onOpenNav}
-          className="inline-flex items-center justify-center gap-1.5 h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/90 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+          className="lg:hidden inline-flex items-center justify-center gap-1.5 h-7 px-2 rounded-lg border border-[var(--line)] bg-[var(--card-subtle)] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
           aria-label="Open navigation menu"
           title={`Menu · ${wsLabel}`}
         >
           <Menu className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden md:inline">{navGroup?.label}</span>
+          <span className="hidden sm:inline">{navGroup?.label}</span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectView?.(navGroup?.views[0] || 'chart')}
+          className="hidden lg:inline-flex items-center text-sm font-extrabold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+        >
+          TrackerDesk
+        </button>
+
+        <span className="hidden lg:inline-block h-4 w-px bg-[var(--line)] shrink-0" aria-hidden="true" />
 
         {symKind && (
           <div ref={searchWrapRef} className="relative flex items-center min-w-0">
@@ -938,7 +948,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
             value={page}
             onChange={(e) => onSelectView?.(e.target.value as ViewId)}
             aria-label="Section view mode"
-            className="h-7 max-w-[84px] sm:max-w-[148px] truncate px-1.5 sm:px-2 text-[11px] font-semibold rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/90 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500 cursor-pointer"
+            className="lg:hidden h-7 max-w-[92px] sm:max-w-[148px] truncate px-1.5 sm:px-2 text-[11px] font-semibold rounded-lg border border-[var(--line)] bg-[var(--card-subtle)] text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500 cursor-pointer"
           >
             {navGroup.views.map((vid) => (
               <option key={vid} value={vid}>
@@ -1088,17 +1098,19 @@ export const Header: React.FC<HeaderProps> = React.memo(({
           statusDotClass={statusDotClass}
         />
 
-        <div className="flex items-center gap-0.5 shrink-0">
+        <span className="hidden md:inline-block h-4 w-px bg-[var(--line)] shrink-0" aria-hidden="true" />
+
+        <div className="flex items-center gap-1 shrink-0">
           {onOpenCommandPalette && (
             <button
               type="button"
               onClick={onOpenCommandPalette}
               title="Command Palette (Ctrl/Cmd + K)"
               aria-label="Open Command Palette"
-              className="hidden md:inline-flex items-center gap-1 h-7 px-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 text-[11px] font-mono hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+              className="hidden md:inline-flex items-center gap-1.5 h-7 px-2 rounded-md border border-[var(--line)] bg-[var(--card-subtle)] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700 text-[11px] transition-colors cursor-pointer shrink-0"
             >
               <Command className="w-3 h-3" />
-              <span>K</span>
+              <span className="font-mono font-semibold">K</span>
             </button>
           )}
 

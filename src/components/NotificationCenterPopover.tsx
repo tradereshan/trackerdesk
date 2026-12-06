@@ -70,18 +70,18 @@ export const NotificationCenterPopover: React.FC<NotificationCenterPopoverProps>
       <section
         role="dialog"
         aria-label="Alert & Notification Center"
-        className="fixed right-2 left-2 sm:left-auto sm:right-3 top-14 sm:w-[420px] max-h-[80vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden"
+        className="fixed right-2 left-2 sm:left-auto sm:right-3 top-13 sm:w-[420px] max-h-[80vh] rounded-xl border border-[var(--line-strong)] bg-[var(--card)] shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Top Bar */}
-        <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div className="px-4 py-3 border-b border-[var(--line)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <Bell className="w-4 h-4 text-amber-500 shrink-0" />
             <h2 className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
               Alert &amp; Notification Center
             </h2>
             {unreadCount > 0 && (
-              <span className="font-mono text-[10px] text-amber-600 dark:text-amber-400">
-                {unreadCount} new
+              <span className="font-mono text-[10px] text-amber-600 dark:text-amber-400 tabular-nums">
+                · {unreadCount} new
               </span>
             )}
           </div>
@@ -94,7 +94,7 @@ export const NotificationCenterPopover: React.FC<NotificationCenterPopoverProps>
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-mono cursor-pointer transition-colors ${
                 soundMuted
                   ? 'border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400 bg-rose-50/60 dark:bg-rose-950/30'
-                  : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  : 'border-[var(--line)] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
             >
               {soundMuted ? (
@@ -117,8 +117,8 @@ export const NotificationCenterPopover: React.FC<NotificationCenterPopoverProps>
         </div>
 
         {/* Sub-Tabs + Actions */}
-        <div className="px-3 py-2 border-b border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-950/40">
-          <div className="flex items-center gap-1 font-mono text-[11px]">
+        <div className="px-3.5 py-2 border-b border-[var(--line)] flex flex-wrap items-center justify-between gap-2 bg-[var(--card-subtle)]">
+          <div className="td-segmented font-mono text-[11px]">
             {(
               [
                 { id: 'all', label: 'All' },
@@ -131,9 +131,9 @@ export const NotificationCenterPopover: React.FC<NotificationCenterPopoverProps>
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`px-2 py-1 rounded-md font-semibold cursor-pointer ${
+                className={`px-2 py-1 rounded-md font-semibold cursor-pointer transition-colors whitespace-nowrap ${
                   tab === t.id
-                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                    ? 'bg-blue-600 text-white'
                     : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >

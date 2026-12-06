@@ -715,9 +715,9 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
           </div>
         </div>
 
-        {/* Summary KPI Grid */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-3">
+        {/* Summary KPI Strip (single-elevation divided row) */}
+        <div className="rounded-xl border border-[var(--line)] bg-[var(--card-subtle)] grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[var(--line)] overflow-hidden">
+          <div className="p-3.5">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               {includeSim ? 'Combined Net Worth' : 'Net Portfolio Value'}
             </div>
@@ -731,7 +731,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
             </div>
           </div>
 
-          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-3">
+          <div className="p-3.5">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Invested Cost Basis</div>
             <div className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-slate-100 tabular-nums">
               {fmtMoney(summary.totalCost, displayCur)}
@@ -739,7 +739,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
             <div className="font-mono text-[11px] text-slate-400 mt-0.5">Converted at live FX</div>
           </div>
 
-          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-3">
+          <div className="p-3.5">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Total Unrealized P&amp;L</div>
             <div
               className={`mt-1 font-mono text-lg font-bold tabular-nums ${
@@ -763,7 +763,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
             </div>
           </div>
 
-          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-3">
+          <div className="p-3.5">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Best / Laggard</div>
             {summary.best ? (
               <>

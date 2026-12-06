@@ -71,6 +71,19 @@ export interface ChartSettingsState {
   showKC: boolean;
   showDC: boolean;
   dayLevelsOn: boolean;
+  refLevelsHidden?: boolean;
+  todayOpenLevelsOn?: boolean;
+  weekLevelsOn?: boolean;
+  monthLevelsOn?: boolean;
+  htfCandleLevelsOn?: boolean;
+  htfCandleTf?: string;
+  prevDayLevelsOn?: boolean;
+  prevWeekLevelsOn?: boolean;
+  prevMonthLevelsOn?: boolean;
+  prevHtfLevelsOn?: boolean;
+  refOffscreenBadgesOn?: boolean;
+  refMidZoneOn?: boolean;
+  refPctAndBiasOn?: boolean;
   swOn: boolean;
   chartPatternsOn: boolean;
   keyOnly: boolean;
@@ -844,7 +857,6 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                           showST: false,
                           showKC: false,
                           showDC: false,
-                          dayLevelsOn: false,
                         })
                       }
                       className="text-[10px] font-medium text-slate-400 hover:text-rose-500 cursor-pointer"
@@ -868,7 +880,6 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                       ['showKC', 'Keltner Channels'],
                       ['showDC', 'Donchian (20)'],
                       ['showPivots', 'Daily Pivots (P/R/S)'],
-                      ['dayLevelsOn', '24h H / L & Day Start'],
                     ].map(([key, label]) => (
                       <label key={key} className="flex items-center gap-1.5 cursor-pointer py-0.5">
                         <input
@@ -889,7 +900,19 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           {/* Analysis & Overlays Popover */}
           <div className="relative h-full shrink-0">
             {(() => {
-              const analysisActiveCount = settings.cleanChart
+              const refExtraCount = settings.refLevelsHidden
+                ? 0
+                : [
+                    settings.todayOpenLevelsOn,
+                    settings.weekLevelsOn,
+                    settings.monthLevelsOn,
+                    settings.htfCandleLevelsOn,
+                    settings.prevDayLevelsOn,
+                    settings.prevWeekLevelsOn,
+                    settings.prevMonthLevelsOn,
+                    settings.prevHtfLevelsOn,
+                  ].filter(Boolean).length;
+              const analysisActiveCount = (settings.cleanChart
                 ? 0
                 : [
                     settings.chartPatternsOn,
@@ -901,17 +924,17 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                     settings.projOn,
                     settings.sessionOn,
                     settings.openingRangeOn,
-                  ].filter(Boolean).length;
+                  ].filter(Boolean).length) + refExtraCount;
               return (
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'ana' ? null : 'ana')}
               aria-expanded={openMenu === 'ana'}
-              title="Analysis & Overlays menu (patterns, S/R, SMC, sessions, side panels)"
+              title="Analysis & Overlays menu (H/L levels, patterns, S/R, SMC, sessions)"
               className={`${segBtnClass} rounded-r-[7px] ${
                 openMenu === 'ana'
                   ? 'text-blue-600 dark:text-blue-400'
-                  : settings.cleanChart
+                  : settings.cleanChart && refExtraCount === 0
                     ? 'text-amber-600 dark:text-amber-400'
                     : 'text-blue-600 dark:text-blue-400'
               }`}
@@ -919,7 +942,9 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               <SlidersHorizontal className="w-3 h-3 opacity-80" />
               <span className="whitespace-nowrap">
                 {settings.cleanChart
-                  ? 'Analysis · Off'
+                  ? refExtraCount > 0
+                    ? `Analysis (${refExtraCount})`
+                    : 'Analysis · Off'
                   : analysisActiveCount > 0
                     ? `Analysis (${analysisActiveCount})`
                     : 'Analysis · On'}
@@ -973,6 +998,396 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                       ? 'Clean full-width price chart active — overlays & analysis panels hidden.'
                       : 'Showing active chart overlays, pattern labels & analysis panels.'}
                   </p>
+                </div>
+
+                {/* High / Low & Open Reference Levels (works in both Clean & Analysis modes) */}
+                <div className="space-y-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      High / Low &amp; Open Reference Levels
+                    </span>
+                    <div className="flex items-center gap-1.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({ refLevelsHidden: !settings.refLevelsHidden })
+                        }
+                        title={
+                          settings.refLevelsHidden
+                            ? 'Show all enabled reference levels'
+                            : 'Temporarily hide all reference levels without losing selections'
+                        }
+                        className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors ${
+                          settings.refLevelsHidden
+                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {settings.refLevelsHidden ? 'Show' : 'Hide'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({
+                            refLevelsHidden: false,
+                            dayLevelsOn: true,
+                            todayOpenLevelsOn: true,
+                            weekLevelsOn: true,
+                            monthLevelsOn: true,
+                            htfCandleLevelsOn: true,
+                            prevDayLevelsOn: true,
+                            prevWeekLevelsOn: true,
+                            prevMonthLevelsOn: true,
+                            prevHtfLevelsOn: true,
+                          })
+                        }
+                        className="text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                      >
+                        All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({
+                            dayLevelsOn: false,
+                            todayOpenLevelsOn: false,
+                            weekLevelsOn: false,
+                            monthLevelsOn: false,
+                            htfCandleLevelsOn: false,
+                            prevDayLevelsOn: false,
+                            prevWeekLevelsOn: false,
+                            prevMonthLevelsOn: false,
+                            prevHtfLevelsOn: false,
+                          })
+                        }
+                        className="text-slate-500 hover:underline cursor-pointer"
+                      >
+                        Off
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`space-y-2 transition-opacity ${
+                      settings.refLevelsHidden ? 'opacity-50' : 'opacity-100'
+                    }`}
+                  >
+                    <div className="grid grid-cols-1 gap-1.5 text-[11px]">
+                      <label className="flex items-start gap-2 cursor-pointer py-0.5">
+                        <input
+                          type="checkbox"
+                          checked={settings.dayLevelsOn !== false}
+                          onChange={(e) =>
+                            onUpdateSettings({
+                              dayLevelsOn: e.target.checked,
+                              ...(e.target.checked ? { refLevelsHidden: false } : {}),
+                            })
+                          }
+                          className="mt-0.5 accent-blue-600"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-100">
+                            <span className="w-2 h-2 rounded-full bg-slate-900 dark:bg-slate-200 inline-block shrink-0" />
+                            24h High / Low
+                          </span>
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                            Rolling 24-hour high &amp; low horizontal reference lines with distance.
+                          </span>
+                        </span>
+                      </label>
+
+                      <label className="flex items-start gap-2 cursor-pointer py-0.5">
+                        <input
+                          type="checkbox"
+                          checked={!!settings.todayOpenLevelsOn}
+                          onChange={(e) =>
+                            onUpdateSettings({
+                              todayOpenLevelsOn: e.target.checked,
+                              ...(e.target.checked ? { refLevelsHidden: false } : {}),
+                            })
+                          }
+                          className="mt-0.5 accent-amber-600"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-100">
+                            <span className="w-2 h-2 rounded-full bg-amber-500 inline-block shrink-0" />
+                            <span>From Today Open (Open + High / Low)</span>
+                            <span className="w-2 h-2 rounded-full bg-sky-500 inline-block shrink-0" />
+                          </span>
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                            Today&apos;s session/UTC open line plus day high &amp; low since today open.
+                          </span>
+                        </span>
+                      </label>
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <label className="flex items-start gap-2 cursor-pointer py-0.5">
+                          <input
+                            type="checkbox"
+                            checked={!!settings.weekLevelsOn}
+                            onChange={(e) =>
+                              onUpdateSettings({
+                                weekLevelsOn: e.target.checked,
+                                ...(e.target.checked ? { refLevelsHidden: false } : {}),
+                              })
+                            }
+                            className="mt-0.5 accent-indigo-600"
+                          />
+                          <span className="min-w-0">
+                            <span className="inline-flex items-center gap-1 font-medium text-slate-800 dark:text-slate-100">
+                              <span className="w-2 h-2 rounded-full bg-indigo-500 inline-block shrink-0" />
+                              Week H / L
+                            </span>
+                            <span className="block text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                              Current week H/L
+                            </span>
+                          </span>
+                        </label>
+
+                        <label className="flex items-start gap-2 cursor-pointer py-0.5">
+                          <input
+                            type="checkbox"
+                            checked={!!settings.monthLevelsOn}
+                            onChange={(e) =>
+                              onUpdateSettings({
+                                monthLevelsOn: e.target.checked,
+                                ...(e.target.checked ? { refLevelsHidden: false } : {}),
+                              })
+                            }
+                            className="mt-0.5 accent-purple-600"
+                          />
+                          <span className="min-w-0">
+                            <span className="inline-flex items-center gap-1 font-medium text-slate-800 dark:text-slate-100">
+                              <span className="w-2 h-2 rounded-full bg-purple-500 inline-block shrink-0" />
+                              Month H / L
+                            </span>
+                            <span className="block text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                              Current month H/L
+                            </span>
+                          </span>
+                        </label>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 py-0.5">
+                        <label className="flex items-start gap-2 cursor-pointer min-w-0 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={!!settings.htfCandleLevelsOn}
+                            onChange={(e) =>
+                              onUpdateSettings({
+                                htfCandleLevelsOn: e.target.checked,
+                                ...(e.target.checked ? { refLevelsHidden: false } : {}),
+                              })
+                            }
+                            className="mt-0.5 accent-emerald-600"
+                          />
+                          <span className="min-w-0">
+                            <span className="inline-flex items-center gap-1 font-medium text-slate-800 dark:text-slate-100">
+                              <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block shrink-0" />
+                              Larger TF Candle H / L
+                            </span>
+                            <span className="block text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                              Active higher-timeframe candle high &amp; low
+                            </span>
+                          </span>
+                        </label>
+                        <select
+                          value={settings.htfCandleTf || 'auto'}
+                          onChange={(e) =>
+                            onUpdateSettings({
+                              refLevelsHidden: false,
+                              htfCandleLevelsOn: true,
+                              htfCandleTf: e.target.value,
+                            })
+                          }
+                          aria-label="Larger timeframe for candle high and low"
+                          className="px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[10px] font-semibold text-slate-700 dark:text-slate-200 shrink-0 cursor-pointer"
+                        >
+                          <option value="auto">Auto</option>
+                          {src !== 'nse' && <option value="15m">15m</option>}
+                          {src !== 'nse' && <option value="30m">30m</option>}
+                          {src !== 'nse' && <option value="1h">1h</option>}
+                          {src !== 'nse' && <option value="4h">4h</option>}
+                          <option value="1d">1D</option>
+                          <option value="1w">1W</option>
+                          <option value="1M">1M</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Previous Period High / Low Levels */}
+                    <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 space-y-1">
+                      <div className="flex items-center justify-between text-[10px] text-slate-400">
+                        <span className="font-semibold uppercase tracking-wider">
+                          Previous Period H / L
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateSettings({
+                                refLevelsHidden: false,
+                                prevDayLevelsOn: true,
+                                prevWeekLevelsOn: true,
+                                prevMonthLevelsOn: true,
+                                prevHtfLevelsOn: true,
+                              })
+                            }
+                            className="text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                          >
+                            Show all
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateSettings({
+                                prevDayLevelsOn: false,
+                                prevWeekLevelsOn: false,
+                                prevMonthLevelsOn: false,
+                                prevHtfLevelsOn: false,
+                              })
+                            }
+                            className="text-slate-500 hover:underline cursor-pointer"
+                          >
+                            Hide all
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                        <label className="flex items-center gap-1.5 cursor-pointer py-0.5">
+                          <input
+                            type="checkbox"
+                            checked={!!settings.prevDayLevelsOn}
+                            onChange={(e) =>
+                              onUpdateSettings({
+                                prevDayLevelsOn: e.target.checked,
+                                ...(e.target.checked ? { refLevelsHidden: false } : {}),
+                              })
+                            }
+                            className="accent-orange-500"
+                          />
+                          <span className="w-2 h-2 rounded-full bg-orange-500 inline-block shrink-0" />
+                          <span className="text-slate-700 dark:text-slate-200 truncate">
+                            Prev Day (PDH/L)
+                          </span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer py-0.5">
+                          <input
+                            type="checkbox"
+                            checked={!!settings.prevWeekLevelsOn}
+                            onChange={(e) =>
+                              onUpdateSettings({
+                                prevWeekLevelsOn: e.target.checked,
+                                ...(e.target.checked ? { refLevelsHidden: false } : {}),
+                              })
+                            }
+                            className="accent-violet-500"
+                          />
+                          <span className="w-2 h-2 rounded-full bg-violet-500 inline-block shrink-0" />
+                          <span className="text-slate-700 dark:text-slate-200 truncate">
+                            Prev Week (PWH/L)
+                          </span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer py-0.5">
+                          <input
+                            type="checkbox"
+                            checked={!!settings.prevMonthLevelsOn}
+                            onChange={(e) =>
+                              onUpdateSettings({
+                                prevMonthLevelsOn: e.target.checked,
+                                ...(e.target.checked ? { refLevelsHidden: false } : {}),
+                              })
+                            }
+                            className="accent-fuchsia-500"
+                          />
+                          <span className="w-2 h-2 rounded-full bg-fuchsia-500 inline-block shrink-0" />
+                          <span className="text-slate-700 dark:text-slate-200 truncate">
+                            Prev Month (PMH/L)
+                          </span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer py-0.5">
+                          <input
+                            type="checkbox"
+                            checked={!!settings.prevHtfLevelsOn}
+                            onChange={(e) =>
+                              onUpdateSettings({
+                                prevHtfLevelsOn: e.target.checked,
+                                ...(e.target.checked ? { refLevelsHidden: false } : {}),
+                              })
+                            }
+                            className="accent-teal-500"
+                          />
+                          <span className="w-2 h-2 rounded-full bg-teal-500 inline-block shrink-0" />
+                          <span className="text-slate-700 dark:text-slate-200 truncate">
+                            Prev Larger TF
+                          </span>
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Display & Hide Options for Reference Levels */}
+                    <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 space-y-1">
+                      <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        Reference Display (Show / Hide)
+                      </span>
+                      <div className="grid grid-cols-1 gap-1 text-[11px]">
+                        <label className="flex items-center justify-between gap-2 cursor-pointer py-0.5">
+                          <span className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={settings.refOffscreenBadgesOn !== false}
+                              onChange={(e) =>
+                                onUpdateSettings({ refOffscreenBadgesOn: e.target.checked })
+                              }
+                              className="accent-blue-600"
+                            />
+                            <span className="text-slate-700 dark:text-slate-200">
+                              Off-Screen Edge Badges (▲ / ▼)
+                            </span>
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                            {settings.refOffscreenBadgesOn !== false ? 'Shown' : 'Hidden'}
+                          </span>
+                        </label>
+                        <label className="flex items-center justify-between gap-2 cursor-pointer py-0.5">
+                          <span className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={settings.refMidZoneOn !== false}
+                              onChange={(e) =>
+                                onUpdateSettings({ refMidZoneOn: e.target.checked })
+                              }
+                              className="accent-emerald-600"
+                            />
+                            <span className="text-slate-700 dark:text-slate-200">
+                              50% Midpoint &amp; Larger TF Body Zone
+                            </span>
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                            {settings.refMidZoneOn !== false ? 'Shown' : 'Hidden'}
+                          </span>
+                        </label>
+                        <label className="flex items-center justify-between gap-2 cursor-pointer py-0.5">
+                          <span className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={settings.refPctAndBiasOn !== false}
+                              onChange={(e) =>
+                                onUpdateSettings({ refPctAndBiasOn: e.target.checked })
+                              }
+                              className="accent-amber-600"
+                            />
+                            <span className="text-slate-700 dark:text-slate-200">
+                              % Distance &amp; Today Open Bias Color
+                            </span>
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                            {settings.refPctAndBiasOn !== false ? 'Shown' : 'Hidden'}
+                          </span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Chart Overlays Checklist: Control exactly which analyses draw on the chart */}
@@ -1379,10 +1794,10 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                        Next S/R &amp; Breakout Lines
+                        S/R &amp; Dual Breakout (BO1 / BO2)
                       </div>
                       <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                        Marks next support, resistance &amp; breakout levels horizontally.
+                        Marks 2 levels of breakout up/down with compact axis tags.
                       </p>
                     </div>
                     <button

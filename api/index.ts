@@ -1774,6 +1774,9 @@ const STOCK_CHAIN_CACHE = new Map<string, { at: number; payload: StockOptionChai
 const GEMINI_STOCK_TTL_MS = 15 * 60 * 1000;
 const GEMINI_STOCK_CACHE = new Map<string, { at: number; payload: unknown }>();
 const GEMINI_INFLIGHT = new Map<string, Promise<unknown>>();
+const GEMINI_CRYPTO_TTL_MS = 10 * 60 * 1000;
+const GEMINI_CRYPTO_CACHE = new Map<string, { at: number; payload: unknown }>();
+const GEMINI_CRYPTO_INFLIGHT = new Map<string, Promise<unknown>>();
 let GEMINI_RATE_COOLDOWN_UNTIL = 0;
 
 const MONTH_ABBR_TO_NUM: Record<string, number> = {
@@ -2663,6 +2666,242 @@ async function fetchGeminiStockProfile(
   return run;
 }
 
+interface CryptoQuantContextInput {
+  displayName?: string;
+  markPrice?: number;
+  change24hPct?: number;
+  openInterestUsd?: number;
+  oiChange4hPct?: number | null;
+  fundingRatePct?: number;
+  takerRatio?: number | null;
+  quantBias?: string;
+  compositeScore?: number;
+  winProbPct?: number;
+  longLiqNearUsd?: number;
+  shortLiqNearUsd?: number;
+  primaryMagnetPrice?: number | null;
+  mtfSummary?: string;
+  topCasesSummary?: string;
+}
+
+function sanitizeSafeHttpUri(rawUri: string | undefined): string | null {
+  if (!rawUri || typeof rawUri !== 'string') return null;
+  try {
+    const parsed = new URL(rawUri.trim());
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function sanitizeBriefText(raw: unknown, maxLen = 140): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+async function fetchGeminiCryptoResearch(
+  rawSymbol: string,
+  quantContext: CryptoQuantContextInput = {},
+  bypass = false
+) {
+  const cleanSym = rawSymbol.trim().toUpperCase().replace(/[^A-Z0-9._-]/g, '');
+  if (!cleanSym || cleanSym.length < 2 || cleanSym.length > 20) {
+    throw new Error('Valid contract symbol is required.');
+  }
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error('GEMINI_API_KEY is not configured on the server.');
+  }
+
+  const cacheKey = cleanSym;
+  const cached = GEMINI_CRYPTO_CACHE.get(cacheKey);
+  if (!bypass && cached && Date.now() - cached.at < GEMINI_CRYPTO_TTL_MS) {
+    return { ...(cached.payload as Record<string, unknown>), cached: true };
+  }
+
+  const now = Date.now();
+  if (now < GEMINI_RATE_COOLDOWN_UNTIL) {
+    const waitSec = Math.ceil((GEMINI_RATE_COOLDOWN_UNTIL - now) / 1000);
+    const err = new Error(`Rate-limit cooldown active. Please wait ${waitSec}s before requesting Gemini again.`);
+    (err as Error & { retryAfterSec?: number }).retryAfterSec = waitSec;
+    throw err;
+  }
+
+  const inflight = GEMINI_CRYPTO_INFLIGHT.get(cacheKey);
+  if (inflight) {
+    return inflight;
+  }
+
+  const run = (async () => {
+    const baseAsset = cleanSym.replace(/USDT$|USDC$|PERP$/i, '');
+    const assetName = sanitizeBriefText(quantContext.displayName, 60) || baseAsset;
+    const isGold = baseAsset === 'XAUT' || baseAsset === 'PAXG';
+    const isCrude = baseAsset === 'CL' || baseAsset === 'CRUDE' || baseAsset === 'WTI';
+    const searchTopicHint = isGold
+      ? 'XAUT Tether Gold / XAU Gold spot price futures macro yields central bank demand'
+      : isCrude
+        ? 'WTI Crude Oil futures price OPEC+ inventory EIA demand geopolitics'
+        : `${assetName} (${baseAsset}) crypto perpetual futures institutional ETF flows ecosystem news whale positioning`;
+
+    const contextLines: string[] = [];
+    if (typeof quantContext.markPrice === 'number' && Number.isFinite(quantContext.markPrice) && quantContext.markPrice > 0) {
+      contextLines.push(`Mark Price: $${quantContext.markPrice}`);
+    }
+    if (typeof quantContext.change24hPct === 'number' && Number.isFinite(quantContext.change24hPct)) {
+      contextLines.push(`24h Change: ${quantContext.change24hPct >= 0 ? '+' : ''}${quantContext.change24hPct.toFixed(2)}%`);
+    }
+    if (typeof quantContext.openInterestUsd === 'number' && Number.isFinite(quantContext.openInterestUsd) && quantContext.openInterestUsd > 0) {
+      contextLines.push(`Open Interest: $${Math.round(quantContext.openInterestUsd).toLocaleString('en-US')}`);
+    }
+    if (typeof quantContext.oiChange4hPct === 'number' && Number.isFinite(quantContext.oiChange4hPct)) {
+      contextLines.push(`4h OI Delta: ${quantContext.oiChange4hPct >= 0 ? '+' : ''}${quantContext.oiChange4hPct.toFixed(2)}%`);
+    }
+    if (typeof quantContext.fundingRatePct === 'number' && Number.isFinite(quantContext.fundingRatePct)) {
+      contextLines.push(`Funding Rate: ${quantContext.fundingRatePct >= 0 ? '+' : ''}${quantContext.fundingRatePct.toFixed(4)}%`);
+    }
+    if (typeof quantContext.takerRatio === 'number' && Number.isFinite(quantContext.takerRatio)) {
+      contextLines.push(`Taker Buy/Sell Ratio: ${quantContext.takerRatio.toFixed(2)}x`);
+    }
+    if (typeof quantContext.longLiqNearUsd === 'number' && typeof quantContext.shortLiqNearUsd === 'number') {
+      contextLines.push(
+        `Near ±4% Liquidation Clusters: Long Liq Downside ~$${Math.round(quantContext.longLiqNearUsd).toLocaleString('en-US')}, Short Liq Upside ~$${Math.round(quantContext.shortLiqNearUsd).toLocaleString('en-US')}`
+      );
+    }
+    if (typeof quantContext.primaryMagnetPrice === 'number' && quantContext.primaryMagnetPrice > 0) {
+      contextLines.push(`Primary Liq Magnet Price: $${quantContext.primaryMagnetPrice}`);
+    }
+    const cleanBias = sanitizeBriefText(quantContext.quantBias, 40);
+    if (cleanBias) {
+      contextLines.push(
+        `Quant Model Bias: ${cleanBias} (Score ${quantContext.compositeScore ?? 'N/A'}/100, Top Odds ${quantContext.winProbPct ?? 'N/A'}%)`
+      );
+    }
+    const cleanMtf = sanitizeBriefText(quantContext.mtfSummary, 280);
+    if (cleanMtf) contextLines.push(`MTF Snapshot (15m/1h/4h/1d): ${cleanMtf}`);
+    const cleanCases = sanitizeBriefText(quantContext.topCasesSummary, 480);
+    if (cleanCases) contextLines.push(`Quantitative Cases: ${cleanCases}`);
+
+    const prompt = `Use Google Search right now to find the latest verified real-world news, market catalysts, macro/ETF/on-chain flows, derivatives sentiment, and upcoming risk events for "${searchTopicHint}" (contract symbol: ${cleanSym}).
+Synthesize your live web research WITH the following live derivatives & technical telemetry from our trading desk:
+${contextLines.length ? contextLines.join('\n') : `Contract: ${cleanSym}`}
+
+Return ONLY valid JSON (no markdown fences, no trailing explanation prose). Keep all numeric prices realistic around the current Mark Price above and grounded in actual technical/liquidation zones. Never invent fake URLs or fake stats.
+
+JSON Schema:
+{
+  "symbol": "${cleanSym}",
+  "assetName": "${assetName}",
+  "marketSentiment": "BULLISH | BEARISH | NEUTRAL | MIXED",
+  "confidencePct": 68,
+  "headline": "Concise 8-14 word live research thesis combining web catalysts & positioning",
+  "fundamentalBrief": "2-3 sentences summarizing latest news drivers, institutional/ETF or commodity flows, and how they interact with open interest & liquidations.",
+  "quantAlignmentNote": "1-2 sentences stating clearly whether live web news CONFIRMS, CONFLICTS WITH, or ADDS EVENT RISK to the quantitative chart/liq model.",
+  "catalysts": [
+    {
+      "title": "Short catalyst headline",
+      "impact": "BULLISH | BEARISH | NEUTRAL",
+      "timeframe": "Today / 24h / This Week",
+      "summary": "1 concise sentence citing the concrete catalyst found via Search."
+    }
+  ],
+  "riskEvents": [
+    {
+      "event": "Upcoming macro release, unlock, expiry, OPEC/Fed or technical risk",
+      "timing": "Date or window",
+      "severity": "HIGH | MEDIUM | LOW",
+      "impactNote": "1 concise sentence on volatility/liquidation risk."
+    }
+  ],
+  "aiCases": [
+    {
+      "title": "Case name (e.g. News-Catalyzed Long Breakout / Liquidity Sweep Reversal / Event Hedge Short)",
+      "side": "LONG | SHORT",
+      "timeframe": "15m | 1h | 4h | 1d",
+      "triggerCondition": "Exact price + candle/orderflow trigger condition",
+      "catalystLink": "Which live news/catalyst or liquidation cluster fuels this trade",
+      "entryPrice": 0,
+      "entryZoneText": "Tight numeric zone string",
+      "stopLoss": 0,
+      "target1": 0,
+      "target2": 0,
+      "winProbPct": 65,
+      "rationale": "1-2 sentences tying live web intelligence with technical/liquidation math"
+    }
+  ],
+  "bullCasePoints": ["Point 1", "Point 2"],
+  "bearCasePoints": ["Point 1", "Point 2"]
+}
+Provide 3-5 items in catalysts, 2-3 items in riskEvents, and 2-3 high-conviction actionable scenarios in aiCases (with positive numeric entryPrice, stopLoss, target1, target2 properly ordered: for LONG, stopLoss < entryPrice < target1 < target2; for SHORT, stopLoss > entryPrice > target1 > target2).`;
+
+    const ai = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          tools: [{ googleSearch: {} }],
+        },
+      });
+
+      const text = (response.text ?? '').trim();
+      if (!text) {
+        throw new Error('Gemini returned an empty research response.');
+      }
+      const data = extractJsonObject(text);
+
+      const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+      const seenUris = new Set<string>();
+      const groundingSources: { title: string; uri: string }[] = [];
+      for (const ch of rawChunks) {
+        const safeUri = sanitizeSafeHttpUri(ch?.web?.uri);
+        const title = typeof ch?.web?.title === 'string' ? ch.web.title.trim() : '';
+        if (safeUri && !seenUris.has(safeUri)) {
+          seenUris.add(safeUri);
+          groundingSources.push({ title: title || safeUri, uri: safeUri });
+        }
+      }
+      const webSearchQueries = (response.candidates?.[0]?.groundingMetadata?.webSearchQueries || []).filter(
+        (q): q is string => typeof q === 'string' && q.trim().length > 0
+      );
+
+      const payload = {
+        ok: true as const,
+        model: 'gemini-4-hydrogen',
+        symbol: cleanSym,
+        cached: false,
+        fetchedAt: Date.now(),
+        research: data,
+        groundingSources,
+        webSearchQueries,
+      };
+      GEMINI_CRYPTO_CACHE.set(cacheKey, { at: Date.now(), payload });
+      return payload;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+        GEMINI_RATE_COOLDOWN_UNTIL = Date.now() + 25_000;
+        (err as Error & { retryAfterSec?: number }).retryAfterSec = 25;
+      }
+      throw err;
+    }
+  })().finally(() => {
+    GEMINI_CRYPTO_INFLIGHT.delete(cacheKey);
+  });
+
+  GEMINI_CRYPTO_INFLIGHT.set(cacheKey, run);
+  return run;
+}
+
 export function createApiApp(): express.Express {
   const app = express();
   app.disable('x-powered-by');
@@ -2958,6 +3197,52 @@ export function createApiApp(): express.Express {
       res.json(data);
     } catch (err) {
       let msg = err instanceof Error ? err.message : 'Gemini stock research request failed';
+      let status = /GEMINI_API_KEY/i.test(msg) ? 503 : 502;
+      const retryAfterSec = (err as Error & { retryAfterSec?: number })?.retryAfterSec;
+      if (msg.trim().startsWith('{')) {
+        try {
+          const parsed = JSON.parse(msg);
+          const inner = parsed?.error;
+          if (inner?.code === 429 || inner?.status === 'RESOURCE_EXHAUSTED') {
+            status = 429;
+          }
+          if (typeof inner?.message === 'string' && inner.message.trim()) {
+            msg = inner.message.trim();
+          }
+        } catch {
+          // keep original message
+        }
+      } else if (/429|RESOURCE_EXHAUSTED|quota|cooldown/i.test(msg)) {
+        status = 429;
+      }
+      res.status(status).json({
+        ok: false,
+        error: msg,
+        retryAfterSec: retryAfterSec || (status === 429 ? 25 : undefined),
+      });
+    }
+  });
+
+  app.post('/api/gemini/crypto-research', async (req, res) => {
+    const rawSymbol = typeof req.body?.symbol === 'string' ? req.body.symbol : '';
+    const force = Boolean(req.body?.force);
+    const quantContext =
+      req.body?.quantContext && typeof req.body.quantContext === 'object' && !Array.isArray(req.body.quantContext)
+        ? (req.body.quantContext as CryptoQuantContextInput)
+        : {};
+
+    const cleanCheck = rawSymbol.trim().toUpperCase().replace(/[^A-Z0-9._-]/g, '');
+    if (!cleanCheck || cleanCheck.length < 2 || cleanCheck.length > 20) {
+      res.status(400).json({ ok: false, error: 'Valid contract symbol is required in request body.' });
+      return;
+    }
+
+    try {
+      const data = await fetchGeminiCryptoResearch(cleanCheck, quantContext, force);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(data);
+    } catch (err) {
+      let msg = err instanceof Error ? err.message : 'Gemini AI web search request failed';
       let status = /GEMINI_API_KEY/i.test(msg) ? 503 : 502;
       const retryAfterSec = (err as Error & { retryAfterSec?: number })?.retryAfterSec;
       if (msg.trim().startsWith('{')) {

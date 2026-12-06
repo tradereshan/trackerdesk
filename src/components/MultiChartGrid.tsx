@@ -30,12 +30,23 @@ import { boll, heikin } from '../utils/indicators';
 import { analyze } from '../utils/patterns';
 import { ChartSettingsState } from './Toolbar';
 import { clamp, fmtT, fp, MON, pad2, timeParts } from '../utils/format';
-import { computeDayReferenceLevels, formatPriceChange } from '../utils/dayLevels';
-import { drawInsideLeftAxis, measureInsideLeftAxis } from '../utils/chartAxis';
+import {
+  computeDayReferenceLevels,
+  computeLargerTfCandleLevels,
+  computePeriodHighLow,
+  computePreviousDayLevels,
+  computePreviousLargerTfCandleLevels,
+  computePreviousPeriodHighLow,
+  computeTodayOpenRange,
+  formatOffscreenRefBadge,
+  formatRefLabel,
+  resolveLargerCandleTf,
+} from '../utils/dayLevels';
+import { AxisLevelBadge, drawInsideLeftAxis, measureInsideLeftAxis } from '../utils/chartAxis';
 import { drawGlobalSessionXAxis } from '../utils/marketSessions';
 import { filterRelevantHighEvents, useMacroCalendarEvents } from '../services/macroCalendar';
 import { drawMacroEventOverlay } from '../utils/macroEventOverlay';
-import { computeChartKeyLevels, drawKeyLevelsOverlay } from '../utils/keyLevelsOverlay';
+import { computeChartKeyLevels, drawKeyLevelsOverlay, keyLevelsToAxisBadges } from '../utils/keyLevelsOverlay';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -230,6 +241,12 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
   macroEventsRef.current = relevantMacroEvents;
   const paintAxisFnRef = useRef<() => void>(() => {});
   const bnTickerRef = useRef<MiniTickerEntry | null>(null);
+  const dailyCandlesRef = useRef<{ key: string; bars: Candle[] }>({ key: '', bars: [] });
+  const htfCandlesRef = useRef<{ key: string; tf: string; bars: Candle[] }>({
+    key: '',
+    tf: '',
+    bars: [],
+  });
   const themeRef = useRef(theme);
   themeRef.current = theme;
   const settingsRef = useRef(settings);
@@ -325,6 +342,109 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
       stopWs?.();
     };
   }, [feedCfg.feedSym, feedCfg.market, feedCfg.tf, reloadTick]);
+
+  // Fetch background daily candles for MultiChartGrid tile when Today Open / Week / Month / Prev levels are active
+  useEffect(() => {
+    if (settings.refLevelsHidden) return;
+    const anyHtf = Boolean(settings.htfCandleLevelsOn || settings.prevHtfLevelsOn);
+    const resolvedHtf = anyHtf
+      ? resolveLargerCandleTf(feedCfg.tf, settings.htfCandleTf, slot.src)
+      : '';
+    const needDaily = Boolean(
+      settings.todayOpenLevelsOn ||
+        settings.weekLevelsOn ||
+        settings.monthLevelsOn ||
+        settings.prevDayLevelsOn ||
+        settings.prevWeekLevelsOn ||
+        settings.prevMonthLevelsOn ||
+        (anyHtf && (resolvedHtf === '1d' || resolvedHtf === '1M'))
+    );
+    if (!needDaily || feedCfg.tf === '1d' || slot.src === 'nse') return;
+    let alive = true;
+    const key = `${feedCfg.feedSym}|${feedCfg.market}|${slot.src}`;
+    const loadDaily = async () => {
+      try {
+        const bars = await loadKlines(
+          feedCfg.feedSym,
+          '1d',
+          100,
+          feedCfg.market === 'yf' ? 'yf' : feedCfg.market
+        );
+        if (!alive || !bars.length) return;
+        dailyCandlesRef.current = { key, bars };
+        paintAxisFnRef.current();
+      } catch {
+        // fallback uses pane active candles
+      }
+    };
+    loadDaily();
+    const timer = setInterval(() => {
+      if (!document.hidden) loadDaily();
+    }, 60_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [
+    feedCfg.feedSym,
+    feedCfg.market,
+    feedCfg.tf,
+    slot.src,
+    settings.refLevelsHidden,
+    settings.todayOpenLevelsOn,
+    settings.weekLevelsOn,
+    settings.monthLevelsOn,
+    settings.prevDayLevelsOn,
+    settings.prevWeekLevelsOn,
+    settings.prevMonthLevelsOn,
+    settings.htfCandleLevelsOn,
+    settings.prevHtfLevelsOn,
+    settings.htfCandleTf,
+  ]);
+
+  // Fetch background larger timeframe candles for MultiChartGrid tile
+  useEffect(() => {
+    if (settings.refLevelsHidden || (!settings.htfCandleLevelsOn && !settings.prevHtfLevelsOn)) return;
+    const resolved = resolveLargerCandleTf(feedCfg.tf, settings.htfCandleTf, slot.src);
+    if (!resolved || resolved === feedCfg.tf || resolved === '1d' || resolved === '1M') return;
+    if (slot.src === 'nse' && resolved !== '1wk') return;
+    const fetchTf = resolved === '4h' && slot.src === 'yf' ? '1h' : resolved;
+    const limit = resolved === '4h' && slot.src === 'yf' ? 40 : 12;
+    let alive = true;
+    const key = `${feedCfg.feedSym}|${feedCfg.market}|${slot.src}`;
+    const loadHtf = async () => {
+      try {
+        const bars = await loadKlines(
+          feedCfg.feedSym,
+          fetchTf,
+          limit,
+          feedCfg.market === 'yf' ? 'yf' : feedCfg.market
+        );
+        if (!alive || !bars.length) return;
+        htfCandlesRef.current = { key, tf: resolved, bars };
+        paintAxisFnRef.current();
+      } catch {
+        // fallback uses pane active candles
+      }
+    };
+    loadHtf();
+    const timer = setInterval(() => {
+      if (!document.hidden) loadHtf();
+    }, 60_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [
+    feedCfg.feedSym,
+    feedCfg.market,
+    feedCfg.tf,
+    slot.src,
+    settings.refLevelsHidden,
+    settings.htfCandleLevelsOn,
+    settings.prevHtfLevelsOn,
+    settings.htfCandleTf,
+  ]);
 
   // Keep 24h High/Low & backup last candle price live via Binance miniTicker WebSocket
   useEffect(() => {
@@ -452,8 +572,22 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
       const colors = getCssColors(themeRef.current);
       const curSlot = slotRef.current;
       const curFeed = feedCfgRef.current;
+      const stNow = settingsRef.current;
+      const refVisible = !stNow.refLevelsHidden;
+      const showPctAndBias = stNow.refPctAndBiasOn !== false;
+      const showMidAndBody = stNow.refMidZoneOn !== false;
+      const showOffscreenBadges = stNow.refOffscreenBadgesOn !== false;
+
+      const tileFeedKey = `${curFeed.feedSym}|${curFeed.market}|${curSlot.src}`;
+      const dailyBarsForRef =
+        curFeed.tf === '1d'
+          ? list
+          : dailyCandlesRef.current.key === tileFeedKey
+            ? dailyCandlesRef.current.bars
+            : undefined;
+
       const lv =
-        settingsRef.current.dayLevelsOn !== false
+        refVisible && stNow.dayLevelsOn !== false
           ? computeDayReferenceLevels({
               candles: list,
               sym: curFeed.feedSym,
@@ -462,12 +596,332 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
               bnTicker: bnTickerRef.current,
             })
           : null;
-      const isCryptoSlot = curSlot.src === 'bn';
+      const todayOpenRange =
+        refVisible && stNow.todayOpenLevelsOn
+          ? computeTodayOpenRange({
+              candles: list,
+              dailyCandles: dailyBarsForRef,
+              sym: curFeed.feedSym,
+              src: curSlot.src,
+              tf: curFeed.tf,
+            })
+          : null;
+      const weekLv =
+        refVisible && stNow.weekLevelsOn
+          ? computePeriodHighLow({
+              candles: list,
+              dailyCandles: dailyBarsForRef,
+              src: curSlot.src,
+              period: 'week',
+            })
+          : null;
+      const monthLv =
+        refVisible && stNow.monthLevelsOn
+          ? computePeriodHighLow({
+              candles: list,
+              dailyCandles: dailyBarsForRef,
+              src: curSlot.src,
+              period: 'month',
+            })
+          : null;
+      const prevDayLv =
+        refVisible && stNow.prevDayLevelsOn
+          ? computePreviousDayLevels({
+              candles: list,
+              dailyCandles: dailyBarsForRef,
+              src: curSlot.src,
+            })
+          : null;
+      const prevWeekLv =
+        refVisible && stNow.prevWeekLevelsOn
+          ? computePreviousPeriodHighLow({
+              candles: list,
+              dailyCandles: dailyBarsForRef,
+              src: curSlot.src,
+              period: 'week',
+            })
+          : null;
+      const prevMonthLv =
+        refVisible && stNow.prevMonthLevelsOn
+          ? computePreviousPeriodHighLow({
+              candles: list,
+              dailyCandles: dailyBarsForRef,
+              src: curSlot.src,
+              period: 'month',
+            })
+          : null;
+      const needAnyHtf = refVisible && (stNow.htfCandleLevelsOn || stNow.prevHtfLevelsOn);
+      const resolvedHtf = needAnyHtf
+        ? resolveLargerCandleTf(curFeed.tf, stNow.htfCandleTf, curSlot.src)
+        : '';
+      const htfBarsForRef =
+        needAnyHtf && resolvedHtf
+          ? resolvedHtf === curFeed.tf
+            ? list
+            : htfCandlesRef.current.key === tileFeedKey && htfCandlesRef.current.tf === resolvedHtf
+              ? htfCandlesRef.current.bars
+              : undefined
+          : undefined;
+      const htfLv =
+        refVisible && stNow.htfCandleLevelsOn && resolvedHtf
+          ? computeLargerTfCandleLevels({
+              candles: list,
+              htfCandles: htfBarsForRef,
+              dailyCandles: dailyBarsForRef,
+              resolvedTf: resolvedHtf,
+              src: curSlot.src,
+            })
+          : null;
+      const prevHtfLv =
+        refVisible && stNow.prevHtfLevelsOn && resolvedHtf
+          ? computePreviousLargerTfCandleLevels({
+              candles: list,
+              htfCandles: htfBarsForRef,
+              dailyCandles: dailyBarsForRef,
+              resolvedTf: resolvedHtf,
+              src: curSlot.src,
+            })
+          : null;
+
       const isDarkPane = themeRef.current === 'slate';
       const levelInkCol = isDarkPane ? '#e2e8f0' : '#000000';
-      const dayStartCol = isDarkPane ? '#d97706' : '#92400e';
-      const dayAxisBadges =
-        lv && !isCryptoSlot ? [{ price: lv.dayStartPrice, color: dayStartCol }] : [];
+      const dayStartCol = isDarkPane ? '#f59e0b' : '#b45309';
+      const todayOpenDynamicCol =
+        todayOpenRange && showPctAndBias
+          ? last.c >= todayOpenRange.open
+            ? isDarkPane
+              ? '#34d399'
+              : '#059669'
+            : isDarkPane
+              ? '#fb7185'
+              : '#e11d48'
+          : dayStartCol;
+      const todayHLCol = isDarkPane ? '#38bdf8' : '#0369a1';
+      const weekCol = isDarkPane ? '#818cf8' : '#4338ca';
+      const monthCol = isDarkPane ? '#c084fc' : '#7e22ce';
+      const htfCol = isDarkPane ? '#34d399' : '#047857';
+      const prevDayCol = isDarkPane ? '#fb923c' : '#c2410c';
+      const prevWeekCol = isDarkPane ? '#a78bfa' : '#5b21b6';
+      const prevMonthCol = isDarkPane ? '#e879f9' : '#a21caf';
+      const prevHtfCol = isDarkPane ? '#2dd4bf' : '#0f766e';
+      const lines: {
+        price: number;
+        color: string;
+        label: string;
+        shortTag: string;
+        anchorX: number;
+        dash: number[];
+      }[] = [];
+
+      if (stNow.dayLevelsOn !== false && lv) {
+        lines.push(
+          {
+            price: lv.high24h,
+            color: levelInkCol,
+            label: formatRefLabel('', lv.high24h, last.c, showPctAndBias, true),
+            shortTag: `${lv.label24h}H`,
+            anchorX: -1,
+            dash: [4, 3],
+          },
+          {
+            price: lv.low24h,
+            color: levelInkCol,
+            label: formatRefLabel('', lv.low24h, last.c, showPctAndBias, true),
+            shortTag: `${lv.label24h}L`,
+            anchorX: -1,
+            dash: [4, 3],
+          }
+        );
+      }
+      if (todayOpenRange) {
+        lines.push(
+          {
+            price: todayOpenRange.open,
+            color: todayOpenDynamicCol,
+            label: formatRefLabel('TO', todayOpenRange.open, last.c, showPctAndBias, true),
+            shortTag: 'TO',
+            anchorX: -1,
+            dash: [3, 3],
+          },
+          {
+            price: todayOpenRange.high,
+            color: todayHLCol,
+            label: formatRefLabel('DH', todayOpenRange.high, last.c, showPctAndBias, true),
+            shortTag: 'DH',
+            anchorX: -1,
+            dash: [5, 3],
+          },
+          {
+            price: todayOpenRange.low,
+            color: todayHLCol,
+            label: formatRefLabel('DL', todayOpenRange.low, last.c, showPctAndBias, true),
+            shortTag: 'DL',
+            anchorX: -1,
+            dash: [5, 3],
+          }
+        );
+      }
+      if (weekLv) {
+        lines.push(
+          {
+            price: weekLv.high,
+            color: weekCol,
+            label: formatRefLabel('WH', weekLv.high, last.c, showPctAndBias, true),
+            shortTag: 'WH',
+            anchorX: -1,
+            dash: [6, 3],
+          },
+          {
+            price: weekLv.low,
+            color: weekCol,
+            label: formatRefLabel('WL', weekLv.low, last.c, showPctAndBias, true),
+            shortTag: 'WL',
+            anchorX: -1,
+            dash: [6, 3],
+          }
+        );
+      }
+      if (monthLv) {
+        lines.push(
+          {
+            price: monthLv.high,
+            color: monthCol,
+            label: formatRefLabel('MH', monthLv.high, last.c, showPctAndBias, true),
+            shortTag: 'MH',
+            anchorX: -1,
+            dash: [8, 4],
+          },
+          {
+            price: monthLv.low,
+            color: monthCol,
+            label: formatRefLabel('ML', monthLv.low, last.c, showPctAndBias, true),
+            shortTag: 'ML',
+            anchorX: -1,
+            dash: [8, 4],
+          }
+        );
+      }
+      if (htfLv) {
+        lines.push(
+          {
+            price: htfLv.high,
+            color: htfCol,
+            label: formatRefLabel(`${htfLv.label}H`, htfLv.high, last.c, showPctAndBias, true),
+            shortTag: `${htfLv.label}H`,
+            anchorX: -1,
+            dash: [4, 2],
+          },
+          {
+            price: htfLv.low,
+            color: htfCol,
+            label: formatRefLabel(`${htfLv.label}L`, htfLv.low, last.c, showPctAndBias, true),
+            shortTag: `${htfLv.label}L`,
+            anchorX: -1,
+            dash: [4, 2],
+          }
+        );
+      }
+      if (prevDayLv) {
+        lines.push(
+          {
+            price: prevDayLv.high,
+            color: prevDayCol,
+            label: formatRefLabel('PDH', prevDayLv.high, last.c, showPctAndBias, true),
+            shortTag: 'PDH',
+            anchorX: -1,
+            dash: [3, 4],
+          },
+          {
+            price: prevDayLv.low,
+            color: prevDayCol,
+            label: formatRefLabel('PDL', prevDayLv.low, last.c, showPctAndBias, true),
+            shortTag: 'PDL',
+            anchorX: -1,
+            dash: [3, 4],
+          }
+        );
+      }
+      if (prevWeekLv) {
+        lines.push(
+          {
+            price: prevWeekLv.high,
+            color: prevWeekCol,
+            label: formatRefLabel('PWH', prevWeekLv.high, last.c, showPctAndBias, true),
+            shortTag: 'PWH',
+            anchorX: -1,
+            dash: [5, 4],
+          },
+          {
+            price: prevWeekLv.low,
+            color: prevWeekCol,
+            label: formatRefLabel('PWL', prevWeekLv.low, last.c, showPctAndBias, true),
+            shortTag: 'PWL',
+            anchorX: -1,
+            dash: [5, 4],
+          }
+        );
+      }
+      if (prevMonthLv) {
+        lines.push(
+          {
+            price: prevMonthLv.high,
+            color: prevMonthCol,
+            label: formatRefLabel('PMH', prevMonthLv.high, last.c, showPctAndBias, true),
+            shortTag: 'PMH',
+            anchorX: -1,
+            dash: [7, 4],
+          },
+          {
+            price: prevMonthLv.low,
+            color: prevMonthCol,
+            label: formatRefLabel('PML', prevMonthLv.low, last.c, showPctAndBias, true),
+            shortTag: 'PML',
+            anchorX: -1,
+            dash: [7, 4],
+          }
+        );
+      }
+      if (prevHtfLv) {
+        lines.push(
+          {
+            price: prevHtfLv.high,
+            color: prevHtfCol,
+            label: formatRefLabel(`${prevHtfLv.label}H`, prevHtfLv.high, last.c, showPctAndBias, true),
+            shortTag: `${prevHtfLv.label}H`,
+            anchorX: -1,
+            dash: [2, 3],
+          },
+          {
+            price: prevHtfLv.low,
+            color: prevHtfCol,
+            label: formatRefLabel(`${prevHtfLv.label}L`, prevHtfLv.low, last.c, showPctAndBias, true),
+            shortTag: `${prevHtfLv.label}L`,
+            anchorX: -1,
+            dash: [2, 3],
+          }
+        );
+      }
+
+      const dayAxisBadges: AxisLevelBadge[] = lines.map((dl) => ({
+        price: dl.price,
+        color: dl.color,
+        tag: dl.shortTag,
+        label: `${dl.shortTag} ${fp(dl.price)}`,
+      }));
+
+      const keyLvls =
+        settingsRef.current.keyLevelsOn !== false
+          ? computeChartKeyLevels({ candles: list })
+          : [];
+      const keyAxisBadges = keyLvls.length
+        ? keyLevelsToAxisBadges(
+            keyLvls,
+            themeRef.current,
+            colors.up,
+            colors.down
+          )
+        : [];
+      const allAxisBadges: AxisLevelBadge[] = [...dayAxisBadges, ...keyAxisBadges];
 
       const axisLayout = measureInsideLeftAxis({
         ctx: g,
@@ -479,23 +933,90 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
             ? main.coordinateToPrice(pointerYRef.current)
             : null,
         formatPrice: fp,
-        badgePrices: dayAxisBadges.map((b) => b.price),
+        levelBadges: allAxisBadges,
+        badgePrices: allAxisBadges.map((b) => b.price),
         maxTicks: 5,
       });
 
       const placedBoxes: { y0: number; y1: number }[] = [];
-      if (lv) {
+      if (
+        refVisible &&
+        (lv ||
+          todayOpenRange ||
+          weekLv ||
+          monthLv ||
+          htfLv ||
+          prevDayLv ||
+          prevWeekLv ||
+          prevMonthLv ||
+          prevHtfLv)
+      ) {
         const ts = chart.timeScale();
-        const isIntraday = curFeed.tf !== '1d' && curFeed.tf !== '1wk';
+        const isIntraday =
+          curFeed.tf !== '1d' &&
+          curFeed.tf !== '1wk' &&
+          curFeed.tf !== '1w' &&
+          curFeed.tf !== '1M';
         let dayStartX = -1;
-        if (!isCryptoSlot && isIntraday && lv.dayStartIdx >= 0) {
-          const vx = ts.logicalToCoordinate(lv.dayStartIdx as any);
+
+        if (showMidAndBody) {
+          if (htfLv && Number.isFinite(htfLv.open) && Number.isFinite(last.c)) {
+            const yO = main.priceToCoordinate(htfLv.open);
+            const yC = main.priceToCoordinate(last.c);
+            if (yO != null && yC != null && Number.isFinite(yO) && Number.isFinite(yC)) {
+              const tY = Math.max(0, Math.min(yO, yC));
+              const bY = Math.min(plotH, Math.max(yO, yC));
+              if (bY > tY + 1) {
+                g.save();
+                g.fillStyle = last.c >= htfLv.open ? colors.up : colors.down;
+                g.globalAlpha = isDarkPane ? 0.065 : 0.055;
+                g.fillRect(0, tY, W, bY - tY);
+                g.restore();
+              }
+            }
+          }
+          const mids: { price: number; tag: string; color: string }[] = [];
+          if (htfLv) mids.push({ price: (htfLv.high + htfLv.low) / 2, tag: `${htfLv.label} 50%`, color: htfCol });
+          if (weekLv) mids.push({ price: (weekLv.high + weekLv.low) / 2, tag: 'WK 50%', color: weekCol });
+          if (monthLv) mids.push({ price: (monthLv.high + monthLv.low) / 2, tag: 'MO 50%', color: monthCol });
+          if (todayOpenRange) mids.push({ price: (todayOpenRange.high + todayOpenRange.low) / 2, tag: 'DAY 50%', color: todayHLCol });
+          else if (lv && !htfLv && !weekLv && !monthLv) {
+            mids.push({ price: (lv.high24h + lv.low24h) / 2, tag: `${lv.label24h} 50%`, color: levelInkCol });
+          }
+          for (const m of mids) {
+            const ym = main.priceToCoordinate(m.price);
+            if (ym == null || !Number.isFinite(ym) || ym < 3 || ym > plotH - 3) continue;
+            const yL = Math.round(ym) + 0.5;
+            g.save();
+            g.strokeStyle = m.color;
+            g.globalAlpha = 0.42;
+            g.lineWidth = 1;
+            g.setLineDash([2, 4]);
+            g.beginPath();
+            g.moveTo(0, yL);
+            g.lineTo(W, yL);
+            g.stroke();
+            g.setLineDash([]);
+            g.font = '700 8.5px "JetBrains Mono", monospace';
+            g.fillStyle = m.color;
+            g.textAlign = 'right';
+            g.textBaseline = 'bottom';
+            g.globalAlpha = 0.78;
+            g.fillText(m.tag, W - 4, yL - 1);
+            g.restore();
+          }
+        }
+
+        if (todayOpenRange && isIntraday && todayOpenRange.startIdx >= 0) {
+          const vx = ts.logicalToCoordinate(todayOpenRange.startIdx as any);
           if (vx != null && vx >= 0 && vx <= W) {
             dayStartX = vx;
+            const toLine = lines.find((r) => r.shortTag === 'TO');
+            if (toLine) toLine.anchorX = vx;
             const xLine = Math.round(vx) + 0.5;
             g.save();
-            g.strokeStyle = colors.acc;
-            g.globalAlpha = 0.45;
+            g.strokeStyle = todayOpenDynamicCol;
+            g.globalAlpha = 0.5;
             g.lineWidth = 1;
             g.setLineDash([2, 4]);
             g.beginPath();
@@ -506,29 +1027,30 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
           }
         }
 
-        const downFromHighVal = last.c - lv.high24h;
-        const fromStartVal = last.c - lv.dayStartPrice;
-        const recoveredFromLowVal = last.c - lv.low24h;
+        const offAbove: { shortTag: string; price: number; color: string }[] = [];
+        const offBelow: { shortTag: string; price: number; color: string }[] = [];
 
-        const lines = [
-          { price: lv.high24h, color: levelInkCol, label: formatPriceChange(downFromHighVal, last.c), anchorX: -1 },
-          ...(isCryptoSlot
-            ? []
-            : [{ price: lv.dayStartPrice, color: dayStartCol, label: formatPriceChange(fromStartVal, last.c), anchorX: dayStartX }]),
-          { price: lv.low24h, color: levelInkCol, label: formatPriceChange(recoveredFromLowVal, last.c), anchorX: -1 },
-        ];
-        g.font = '800 10px "JetBrains Mono", monospace';
+        g.font = '800 9.5px "JetBrains Mono", monospace';
         for (const dl of lines) {
-          const yRaw = main.priceToCoordinate(dl.price);
-          if (yRaw == null || !Number.isFinite(yRaw) || yRaw < 2 || yRaw > plotH - 2) continue;
+          const yCoord = main.priceToCoordinate(dl.price);
+          const yValid = yCoord != null && Number.isFinite(yCoord);
+          if (!yValid || yCoord < 2 || yCoord > plotH - 2) {
+            if (showOffscreenBadges) {
+              const isAbove = yValid ? yCoord < 2 : dl.price >= last.c;
+              if (isAbove) offAbove.push({ shortTag: dl.shortTag, price: dl.price, color: dl.color });
+              else offBelow.push({ shortTag: dl.shortTag, price: dl.price, color: dl.color });
+            }
+            continue;
+          }
+          const yRaw = yCoord;
           const yLine = Math.round(yRaw) + 0.5;
           g.save();
           g.globalAlpha = 0.95;
           g.strokeStyle = dl.color;
           g.lineWidth = 1.6;
-          g.setLineDash([4, 3]);
+          g.setLineDash(dl.dash);
           g.beginPath();
-          g.moveTo(0, yLine);
+          g.moveTo(Math.round(axisLayout.axisWidth + 2) + 0.5, yLine);
           g.lineTo(W, yLine);
           g.stroke();
           g.setLineDash([]);
@@ -540,32 +1062,10 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
             g.arc(dl.anchorX, yLine, 2.7, 0, Math.PI * 2);
             g.fill();
           }
-
-          const tw = Math.ceil(g.measureText(dl.label).width + 9);
-          const bh = 15;
-          const bx = Math.min(axisLayout.axisWidth + 2, Math.max(4, W - tw - 4));
-          let by = clamp(yRaw - bh / 2, 2, Math.max(2, plotH - bh - 2));
-          for (let stepTry = 0; stepTry < 4; stepTry++) {
-            const hit = placedBoxes.some((b) => !(by + bh + 2 < b.y0 || by - 2 > b.y1));
-            if (!hit) break;
-            by = clamp(by + bh + 2 <= plotH - bh - 2 ? by + bh + 2 : by - (bh + 2), 2, Math.max(2, plotH - bh - 2));
-          }
-          placedBoxes.push({ y0: by, y1: by + bh });
-          g.globalAlpha = 0.96;
-          g.fillStyle = colors.bg;
-          g.fillRect(bx, by, tw, bh);
-          g.strokeStyle = dl.color;
-          g.lineWidth = 1.2;
-          g.strokeRect(bx + 0.5, by + 0.5, tw - 1, bh - 1);
-          g.globalAlpha = 1;
-          g.fillStyle = dl.color;
-          g.textAlign = 'center';
-          g.textBaseline = 'middle';
-          g.fillText(dl.label, bx + tw / 2, by + bh / 2 + 0.5);
           g.restore();
         }
 
-        if (lv.chg24hPct != null && Number.isFinite(lv.chg24hPct)) {
+        if (lv && lv.chg24hPct != null && Number.isFinite(lv.chg24hPct)) {
           const yCur = main.priceToCoordinate(last.c);
           if (yCur != null && Number.isFinite(yCur) && yCur >= 2 && yCur <= plotH - 2) {
             const chgTxt = `${lv.chg24hPct > 0 ? '+' : ''}${lv.chg24hPct.toFixed(2)}%`;
@@ -595,30 +1095,71 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
             g.restore();
           }
         }
+
+        if (showOffscreenBadges && (offAbove.length > 0 || offBelow.length > 0)) {
+          const drawTileEdge = (
+            items: { shortTag: string; price: number; color: string }[],
+            arrow: '▲' | '▼',
+            yPos: number
+          ) => {
+            if (!items.length) return;
+            const sorted = [...items]
+              .sort((a, b) => Math.abs(a.price - last.c) - Math.abs(b.price - last.c))
+              .slice(0, 4);
+            g.save();
+            g.font = '700 8.5px "JetBrains Mono", monospace';
+            let curX = axisLayout.axisWidth + 3;
+            const maxX = W - 4;
+            const bh = 13;
+            for (const item of sorted) {
+              const txt = formatOffscreenRefBadge(
+                item.shortTag,
+                item.price,
+                last.c,
+                showPctAndBias,
+                arrow
+              );
+              const tw = Math.ceil(g.measureText(txt).width + 7);
+              if (curX + tw > maxX) break;
+              g.fillStyle = colors.bg;
+              g.globalAlpha = 0.94;
+              g.fillRect(curX, yPos, tw, bh);
+              g.strokeStyle = item.color;
+              g.lineWidth = 1;
+              g.strokeRect(curX + 0.5, yPos + 0.5, tw - 1, bh - 1);
+              g.fillStyle = item.color;
+              g.textAlign = 'center';
+              g.textBaseline = 'middle';
+              g.fillText(txt, curX + tw / 2, yPos + bh / 2 + 0.5);
+              curX += tw + 3;
+            }
+            g.restore();
+          };
+          drawTileEdge(offAbove, '▲', 3);
+          drawTileEdge(offBelow, '▼', Math.max(3, plotH - 16));
+        }
       }
 
-      if (settingsRef.current.keyLevelsOn !== false) {
-        const keyLvls = computeChartKeyLevels({ candles: list });
-        if (keyLvls.length) {
-          drawKeyLevelsOverlay({
-            ctx: g,
-            levels: keyLvls,
-            yOfPrice: (price: number) => {
-              const y = main.priceToCoordinate(price);
-              return y == null ? -9999 : y;
-            },
-            plotLeftX: axisLayout.axisWidth + 2,
-            plotRightX: W,
-            plotTopY: 0,
-            plotHeight: plotH,
-            theme: themeRef.current,
-            bgColor: colors.bg,
-            upColor: colors.up,
-            downColor: colors.down,
-            compact: true,
-            avoidBoxes: placedBoxes,
-          });
-        }
+      if (keyLvls.length) {
+        drawKeyLevelsOverlay({
+          ctx: g,
+          levels: keyLvls,
+          yOfPrice: (price: number) => {
+            const y = main.priceToCoordinate(price);
+            return y == null ? -9999 : y;
+          },
+          plotLeftX: axisLayout.axisWidth + 2,
+          plotRightX: W,
+          plotTopY: 0,
+          plotHeight: plotH,
+          theme: themeRef.current,
+          bgColor: colors.bg,
+          upColor: colors.up,
+          downColor: colors.down,
+          compact: true,
+          avoidBoxes: placedBoxes,
+          drawBadges: false,
+        });
       }
 
       drawInsideLeftAxis({
@@ -631,7 +1172,7 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
         formatPrice: fp,
         colors,
         layout: axisLayout,
-        levelBadges: dayAxisBadges,
+        levelBadges: allAxisBadges,
         maxTicks: 5,
       });
 
@@ -1027,7 +1568,29 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
       axisRafRef.current = 0;
       paintAxisFnRef.current();
     });
-  }, [candles, settings.ctype, settings.cleanChart, settings.ema, settings.bbOn, settings.dayLevelsOn, settings.volumeUnderlayOn, theme]);
+  }, [
+    candles,
+    settings.ctype,
+    settings.cleanChart,
+    settings.ema,
+    settings.bbOn,
+    settings.dayLevelsOn,
+    settings.refLevelsHidden,
+    settings.todayOpenLevelsOn,
+    settings.weekLevelsOn,
+    settings.monthLevelsOn,
+    settings.htfCandleLevelsOn,
+    settings.htfCandleTf,
+    settings.prevDayLevelsOn,
+    settings.prevWeekLevelsOn,
+    settings.prevMonthLevelsOn,
+    settings.prevHtfLevelsOn,
+    settings.refOffscreenBadgesOn,
+    settings.refMidZoneOn,
+    settings.refPctAndBiasOn,
+    settings.volumeUnderlayOn,
+    theme,
+  ]);
 
   // Compute live & hovered stats for header readout
   const activeIdx = hoverIdx != null && candles[hoverIdx] ? hoverIdx : candles.length - 1;
