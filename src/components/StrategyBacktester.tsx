@@ -56,7 +56,7 @@ const PRESET_SYMBOLS: { sym: string; label: string; mkt: 'auto' | 'yf' }[] = [
   { sym: 'GC=F', label: 'GOLD FUT', mkt: 'yf' },
 ];
 
-const TF_OPTIONS = ['5m', '15m', '30m', '1h', '4h', '1d'] as const;
+const TF_OPTIONS = ['5m', '15m', '1h', '4h', '1d'] as const;
 const BAR_OPTIONS = [250, 500, 1000] as const;
 
 function inferInitialAsset(

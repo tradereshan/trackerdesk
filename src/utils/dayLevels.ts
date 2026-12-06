@@ -47,15 +47,10 @@ export interface DayStartAnchor {
 const TF_MINUTES: Record<string, number> = {
   '1s': 1 / 60,
   '1m': 1,
-  '3m': 3,
   '5m': 5,
   '15m': 15,
-  '30m': 30,
   '1h': 60,
-  '2h': 120,
   '4h': 240,
-  '6h': 360,
-  '12h': 720,
   '1d': 1440,
   '1w': 10080,
   '1wk': 10080,
@@ -99,7 +94,7 @@ export function resolveLargerCandleTf(
       if (pref === '1w' || pref === '1wk') return '1wk';
       if (pref === '1M') return '1M';
       if (pref === '4h') return '4h';
-      if (['15m', '30m', '1h', '1d'].includes(pref)) return pref;
+      if (['15m', '1h', '1d'].includes(pref)) return pref;
       return '1d';
     }
     return pref === '1wk' ? '1w' : pref;

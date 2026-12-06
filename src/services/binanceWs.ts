@@ -1,5 +1,6 @@
 import { Candle } from '../types';
 import { MK } from './marketApi';
+import { candleClusterStore } from './candleClusterStream';
 
 export interface MiniTickerEntry {
   symbol: string;
@@ -460,6 +461,12 @@ export function subscribeFastBinanceCandles(
         lastTradePrice = price;
         lastTradeTime = tradeTime;
         lastTradeReceivedAt = now;
+        const qty = Number(payload.q) || 0;
+        const isBuyerMaker = Boolean(payload.m);
+        const candleT = pendingKline?.t || tradeTime;
+        if (qty > 0) {
+          candleClusterStore.recordTrade({ p: price, q: qty, t: tradeTime, m: isBuyerMaker }, candleT);
+        }
         if (pendingKline && tradeTime >= pendingKline.t && !pendingKline.closed) {
           pendingKline = {
             ...pendingKline,

@@ -47,6 +47,7 @@ import { drawGlobalSessionXAxis } from '../utils/marketSessions';
 import { filterRelevantHighEvents, useMacroCalendarEvents } from '../services/macroCalendar';
 import { drawMacroEventOverlay } from '../utils/macroEventOverlay';
 import { computeChartKeyLevels, drawKeyLevelsOverlay, keyLevelsToAxisBadges } from '../utils/keyLevelsOverlay';
+import { computeCandleCluster, drawCandleClusterOverlay } from '../utils/candleCluster';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -1162,6 +1163,41 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
         });
       }
 
+      if (settingsRef.current.candleClusterOn !== false && list.length > 0 && W >= 320) {
+        const curBar = list[list.length - 1];
+        const clusterData = computeCandleCluster(curBar, settingsRef.current.candleClusterLevels || 10);
+        const ts = chart.timeScale();
+        const lr = ts.getVisibleLogicalRange();
+        const i0 = lr ? Math.max(0, Math.floor(lr.from)) : Math.max(0, list.length - 60);
+        const i1 = lr ? Math.min(list.length - 1, Math.ceil(lr.to)) : list.length - 1;
+        const curX = ts.logicalToCoordinate((list.length - 1) as any) ?? -9999;
+        const slot = lr ? ts.width() / Math.max(1, lr.to - lr.from + 1) : ts.width() / Math.max(1, list.length);
+        drawCandleClusterOverlay({
+          ctx: g,
+          candle: curBar,
+          clusterData,
+          xOfCurrent: curX,
+          yOfPrice: (price: number) => {
+            const y = main.priceToCoordinate(price);
+            return y == null ? -9999 : y;
+          },
+          slotWidth: slot,
+          plotLeftX: axisLayout.axisWidth + 2,
+          plotRightX: W,
+          plotTopY: 0,
+          plotHeight: plotH,
+          theme: themeRef.current,
+          upColor: colors.up,
+          downColor: colors.down,
+          bgColor: colors.bg,
+          compact: true,
+          candles: list,
+          visibleFromIdx: i0,
+          visibleToIdx: i1,
+          xOfIdx: (idx: number) => ts.logicalToCoordinate(idx as any) ?? -9999,
+        });
+      }
+
       drawInsideLeftAxis({
         ctx: g,
         plotHeight: plotH,
@@ -1406,7 +1442,7 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
       timeScale: { borderColor: C.line },
     });
     paintAxisFnRef.current();
-  }, [theme, settings.sessionAxisOn, settings.sessionAxisMarkets, settings.macroEventsOn, settings.keyLevelsOn, relevantMacroEvents]);
+  }, [theme, settings.sessionAxisOn, settings.sessionAxisMarkets, settings.macroEventsOn, settings.keyLevelsOn, settings.candleClusterOn, settings.candleClusterLevels, relevantMacroEvents]);
 
   // Apply series data + lightweight overlays
   useEffect(() => {

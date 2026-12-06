@@ -71,7 +71,6 @@ import { WorkspacePresetsModal } from './components/WorkspacePresetsModal';
 import { Header } from './components/Header';
 import { NavigationDrawer } from './components/NavigationDrawer';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
-import { SectionSubNav } from './components/SectionSubNav';
 import {
   ChartControlGroupId,
   ChartSettingsState,
@@ -353,6 +352,20 @@ const DEFAULT_SETTINGS: ChartSettingsState = {
   sessionAxisMarkets: { ...DEFAULT_SESSION_AXIS_MARKETS },
   macroEventsOn: true,
   keyLevelsOn: true,
+  candleClusterOn: true,
+  candleClusterLevels: 10,
+  lowerTfZoomOn: true,
+  lowerTfZoomTf: 'auto',
+  higherTfCandleOn: true,
+  higherTfCandleTf: 'auto',
+  quickTradeOn: true,
+  quickTradeLotMult: 1,
+  quickTradeLeverage: 150,
+  quickTradeMarginMode: 'ISOLATED',
+  quickTradeShowPnl: true,
+  quickTradeSlPct: 1.5,
+  quickTradeTpPct: 3.0,
+  quickTradeSlTpOn: true,
   openingRangeOn: false,
   cleanChart: true,
   liveImbalanceOn: false,
@@ -550,6 +563,32 @@ function AppInner({
         : { ...DEFAULT_SESSION_AXIS_MARKETS },
     macroEventsOn: initialPrefs.macroEventsOn === false ? false : true,
     keyLevelsOn: initialPrefs.keyLevelsOn === false ? false : true,
+    candleClusterOn: initialPrefs.candleClusterOn === false ? false : true,
+    candleClusterLevels: typeof initialPrefs.candleClusterLevels === 'number' ? initialPrefs.candleClusterLevels : 10,
+    lowerTfZoomOn: initialPrefs.lowerTfZoomOn === false ? false : true,
+    lowerTfZoomTf: typeof initialPrefs.lowerTfZoomTf === 'string' && initialPrefs.lowerTfZoomTf ? initialPrefs.lowerTfZoomTf : 'auto',
+    higherTfCandleOn: initialPrefs.higherTfCandleOn === false ? false : true,
+    higherTfCandleTf: typeof initialPrefs.higherTfCandleTf === 'string' && initialPrefs.higherTfCandleTf ? initialPrefs.higherTfCandleTf : 'auto',
+    quickTradeOn: initialPrefs.quickTradeOn === false ? false : true,
+    quickTradeLotMult:
+      Number.isFinite(Number(initialPrefs.quickTradeLotMult)) && Number(initialPrefs.quickTradeLotMult) >= 1
+        ? Number(initialPrefs.quickTradeLotMult)
+        : 1,
+    quickTradeLeverage:
+      Number.isFinite(Number(initialPrefs.quickTradeLeverage)) && Number(initialPrefs.quickTradeLeverage) >= 1
+        ? Math.min(1000, Number(initialPrefs.quickTradeLeverage))
+        : 150,
+    quickTradeMarginMode: initialPrefs.quickTradeMarginMode === 'CROSS' ? 'CROSS' : 'ISOLATED',
+    quickTradeShowPnl: initialPrefs.quickTradeShowPnl === false ? false : true,
+    quickTradeSlPct:
+      Number.isFinite(Number(initialPrefs.quickTradeSlPct)) && Number(initialPrefs.quickTradeSlPct) > 0
+        ? Number(initialPrefs.quickTradeSlPct)
+        : 1.5,
+    quickTradeTpPct:
+      Number.isFinite(Number(initialPrefs.quickTradeTpPct)) && Number(initialPrefs.quickTradeTpPct) > 0
+        ? Number(initialPrefs.quickTradeTpPct)
+        : 3.0,
+    quickTradeSlTpOn: initialPrefs.quickTradeSlTpOn === false ? false : true,
     dayLevelsOn: initialPrefs.dayLevelsOn === false ? false : true,
     refLevelsHidden: Boolean(initialPrefs.refLevelsHidden),
     todayOpenLevelsOn: Boolean(initialPrefs.todayOpenLevelsOn),
@@ -778,6 +817,20 @@ function AppInner({
         sessionAxisMarkets: settings.sessionAxisMarkets,
         macroEventsOn: settings.macroEventsOn,
         keyLevelsOn: settings.keyLevelsOn,
+        candleClusterOn: settings.candleClusterOn,
+        candleClusterLevels: settings.candleClusterLevels,
+        lowerTfZoomOn: settings.lowerTfZoomOn,
+        lowerTfZoomTf: settings.lowerTfZoomTf,
+        higherTfCandleOn: settings.higherTfCandleOn,
+        higherTfCandleTf: settings.higherTfCandleTf,
+        quickTradeOn: settings.quickTradeOn,
+        quickTradeLotMult: settings.quickTradeLotMult,
+        quickTradeLeverage: settings.quickTradeLeverage,
+        quickTradeMarginMode: settings.quickTradeMarginMode,
+        quickTradeShowPnl: settings.quickTradeShowPnl,
+        quickTradeSlPct: settings.quickTradeSlPct,
+        quickTradeTpPct: settings.quickTradeTpPct,
+        quickTradeSlTpOn: settings.quickTradeSlTpOn,
         dayLevelsOn: settings.dayLevelsOn,
         refLevelsHidden: settings.refLevelsHidden,
         todayOpenLevelsOn: settings.todayOpenLevelsOn,
@@ -1288,7 +1341,7 @@ function AppInner({
             setSym(cur.sym);
             setSrc('yf');
           }
-          if (!['1m', '5m', '15m', '30m', '1h'].includes(tf)) setTf('15m');
+          if (!['1m', '5m', '15m', '1h'].includes(tf)) setTf('15m');
         } else {
           if (nav === 'nseStk' && isCurrentEquityYf) {
             if (/\.NS$/i.test(sym)) {
@@ -1355,7 +1408,7 @@ function AppInner({
         }
       } else if (nextSrc === 'yf') {
         setSymByMode((prev) => ({ ...prev, yf: { sym: clean, src: 'yf' } }));
-        if (!['1m', '5m', '15m', '30m', '1h'].includes(tf)) setTf('15m');
+        if (!['1m', '5m', '15m', '1h'].includes(tf)) setTf('15m');
         setNav('nseStk');
         setPage('yahooDaily');
         setLastViewByNav((p) => ({ ...p, nseStk: 'yahooDaily' }));
@@ -1883,12 +1936,6 @@ function AppInner({
             : 'flex-1 min-w-0 max-w-[1600px] w-full mx-auto px-2 sm:px-5 py-2.5 sm:py-4 space-y-3 sm:space-y-4'
         }
       >
-        <SectionSubNav
-          nav={nav}
-          page={page}
-          compact={showMainChart}
-          onSelectView={handleSelectView}
-        />
         <Suspense fallback={<ViewFallback />}>
         {/* A · TradingView Market Scanner + Selected Index Heatmap + Macro Radar */}
         {page === 'tvMarket' && (
@@ -1990,7 +2037,7 @@ function AppInner({
 
         {/* Interactive Chart (1x1 Single or 2x1 / 2x2 Synchronized Multi-Chart Grid) + Side Panels */}
         {showMainChart && (() => {
-          const chartToolbarEl =
+          const multiToolbarEl =
             hasChartControls && chartControlsOpen ? (
               <Toolbar
                 src={src}
@@ -2004,7 +2051,7 @@ function AppInner({
                 nseRange={nseRange}
                 nsePending={nsePending}
                 nseLoadingMsg={nseLoadingMsg}
-                variant={settings.layoutMode === '1x1' ? 'floating' : 'bar'}
+                variant="bar"
                 onChangeTf={(nextTf) => setTf(nextTf)}
                 onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
                 onUpdateSessions={(next) => {
@@ -2016,26 +2063,10 @@ function AppInner({
                   setNsePending(pending);
                 }}
                 onTriggerNseLoad={() => triggerNseLoad(sym, tf, nseRange, true)}
-                onFitAll={() =>
-                  settings.layoutMode !== '1x1'
-                    ? multiChartRef.current?.fitAll()
-                    : chartRef.current?.fitAll()
-                }
-                onResetView={() =>
-                  settings.layoutMode !== '1x1'
-                    ? multiChartRef.current?.resetView()
-                    : chartRef.current?.resetView()
-                }
-                onToggleFullscreen={() =>
-                  settings.layoutMode !== '1x1'
-                    ? multiChartRef.current?.toggleFullscreen()
-                    : chartRef.current?.toggleFullscreen()
-                }
-                onExportPng={() =>
-                  settings.layoutMode !== '1x1'
-                    ? pushToast('Switch to 1×1 layout to export a high-res PNG snapshot.')
-                    : chartRef.current?.exportPng()
-                }
+                onFitAll={() => multiChartRef.current?.fitAll()}
+                onResetView={() => multiChartRef.current?.resetView()}
+                onToggleFullscreen={() => multiChartRef.current?.toggleFullscreen()}
+                onExportPng={() => pushToast('Switch to 1×1 layout to export a high-res PNG snapshot.')}
                 isFullscreen={chartFullscreen}
                 onMenuOpenChange={setToolbarMenuOpen}
               />
@@ -2066,7 +2097,7 @@ function AppInner({
                 onExitMultiChart={() => setSettings((prev) => ({ ...prev, layoutMode: '1x1' }))}
                 onFullscreenChange={setChartFullscreen}
                 onToast={pushToast}
-                toolbarNode={chartToolbarEl}
+                toolbarNode={multiToolbarEl}
               />
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-start">
@@ -2166,6 +2197,11 @@ function AppInner({
                       setReplayCount(null);
                     }}
                     onUpdateSettings={handleUpdateSettings}
+                    onChangeTf={handleChangeTf}
+                    onUpdateSessions={(next) => {
+                      setSessions(next);
+                      writeStorageJson(SESSIONS_KEY, next);
+                    }}
                     onSimulateFromChart={(prefill) => {
                       setSimInitialTarget((prev) =>
                         prefill.mode === 'levels' &&
@@ -2181,7 +2217,6 @@ function AppInner({
                     showChartControls={chartControlsOpen}
                     toolbarMenuOpen={toolbarMenuOpen}
                     onHideControls={() => setChartControlsOpen(false)}
-                    chartOverlayControls={chartToolbarEl}
                   />
                 </div>
                 {!settings.cleanChart && (

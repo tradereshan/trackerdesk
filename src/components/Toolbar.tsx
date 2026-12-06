@@ -106,6 +106,20 @@ export interface ChartSettingsState {
   sessionAxisMarkets?: Record<GlobalSessionId, boolean>;
   macroEventsOn?: boolean;
   keyLevelsOn?: boolean;
+  candleClusterOn?: boolean;
+  candleClusterLevels?: number;
+  lowerTfZoomOn?: boolean;
+  lowerTfZoomTf?: string;
+  higherTfCandleOn?: boolean;
+  higherTfCandleTf?: string;
+  quickTradeOn?: boolean;
+  quickTradeLotMult?: number;
+  quickTradeLeverage?: number;
+  quickTradeMarginMode?: 'ISOLATED' | 'CROSS';
+  quickTradeShowPnl?: boolean;
+  quickTradeSlPct?: number;
+  quickTradeTpPct?: number;
+  quickTradeSlTpOn?: boolean;
   openingRangeOn: boolean;
   cleanChart: boolean;
   liveImbalanceOn: boolean;
@@ -346,15 +360,10 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     const stepMap: Record<string, number> = {
       '1s': 1e3,
       '1m': 6e4,
-      '3m': 18e4,
       '5m': 3e5,
       '15m': 9e5,
-      '30m': 18e5,
       '1h': 36e5,
-      '2h': 72e5,
       '4h': 144e5,
-      '6h': 216e5,
-      '12h': 432e5,
       '1d': 864e5,
       '1wk': 6048e5,
       '1w': 6048e5,
@@ -1814,6 +1823,113 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                       }`}
                     >
                       {settings.keyLevelsOn !== false ? 'Visible' : 'Hidden'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="border-t border-slate-100 dark:border-slate-800 pt-2 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      On-Chart Overlays (Cluster · LTF · HTF)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const anyOn =
+                          settings.candleClusterOn !== false ||
+                          settings.lowerTfZoomOn !== false ||
+                          settings.higherTfCandleOn !== false;
+                        onUpdateSettings({
+                          candleClusterOn: !anyOn,
+                          lowerTfZoomOn: !anyOn,
+                          higherTfCandleOn: !anyOn,
+                        });
+                      }}
+                      className="text-[10px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      {settings.candleClusterOn !== false ||
+                      settings.lowerTfZoomOn !== false ||
+                      settings.higherTfCandleOn !== false
+                        ? 'Hide all 3'
+                        : 'Show all 3'}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                        Candle Cluster (Sell × Buy)
+                      </div>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        10 discrete volume levels from Low to High with body box.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.candleClusterOn !== false}
+                      onClick={() =>
+                        onUpdateSettings({ candleClusterOn: settings.candleClusterOn === false })
+                      }
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        settings.candleClusterOn !== false
+                          ? 'border-emerald-500/40 bg-emerald-600 text-white'
+                          : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {settings.candleClusterOn !== false ? 'Visible' : 'Hidden'}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                        Live Price Zoom Line (LTF)
+                      </div>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Lower-timeframe zoomed line chart in blank chart space.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.lowerTfZoomOn !== false}
+                      onClick={() =>
+                        onUpdateSettings({ lowerTfZoomOn: settings.lowerTfZoomOn === false })
+                      }
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        settings.lowerTfZoomOn !== false
+                          ? 'border-emerald-500/40 bg-emerald-600 text-white'
+                          : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {settings.lowerTfZoomOn !== false ? 'Visible' : 'Hidden'}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                        Higher TF Forming Candle (HTF)
+                      </div>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Marks base bars &amp; displays combined forming candle in blank space.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.higherTfCandleOn !== false}
+                      onClick={() =>
+                        onUpdateSettings({ higherTfCandleOn: settings.higherTfCandleOn === false })
+                      }
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        settings.higherTfCandleOn !== false
+                          ? 'border-emerald-500/40 bg-emerald-600 text-white'
+                          : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {settings.higherTfCandleOn !== false ? 'Visible' : 'Hidden'}
                     </button>
                   </div>
                 </div>

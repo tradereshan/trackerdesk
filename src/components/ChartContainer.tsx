@@ -24,6 +24,15 @@ import {
 } from '../types';
 import { useAppData } from '../contexts/AppDataContext';
 import {
+  resolveMinLotSize,
+  deriveBidAskQuote,
+  formatLotQty,
+  formatSignedUsd,
+  computeSimTradeMtm,
+  formatQuickTradeLineTitle,
+  priceDecimalsFor,
+} from '../utils/quickTrade';
+import {
   PaneId,
   PaneIndicators,
   PriceIndicatorLines,
@@ -45,7 +54,7 @@ import { MON, clamp, fmtT, fp, fv, istStamp, pad2, readStorageJson, timeParts, w
 import { ASSETS, YF_NAMES, YF_TF, assetOf, lbl } from '../services/symbols';
 import { loadKlines } from '../services/marketApi';
 import * as LWC from 'lightweight-charts';
-import { ChartSettingsState, CHART_CONTROL_GROUPS, ChartControlGroupId, DEFAULT_CONTROL_GROUPS } from './Toolbar';
+import { ChartSettingsState } from './Toolbar';
 import { WhalePrintPoint } from './LiveOrderFlowCharts';
 import { MiniTickerEntry, subscribeMiniTickers } from '../services/binanceWs';
 import {
@@ -65,19 +74,19 @@ import {
   drawInsideLeftAxis,
   measureInsideLeftAxis,
 } from '../utils/chartAxis';
-import {
-  DEFAULT_SESSION_AXIS_MARKETS,
-  drawGlobalSessionXAxis,
-  getLiveGlobalSessions,
-  isIntradayChart,
-} from '../utils/marketSessions';
+import { drawGlobalSessionXAxis } from '../utils/marketSessions';
 import {
   filterRelevantHighEvents,
-  formatMacroCountdown,
   useMacroCalendarEvents,
 } from '../services/macroCalendar';
 import { drawMacroEventOverlay } from '../utils/macroEventOverlay';
 import { computeChartKeyLevels, drawKeyLevelsOverlay, keyLevelsToAxisBadges } from '../utils/keyLevelsOverlay';
+import { computeCandleCluster, drawCandleClusterOverlay } from '../utils/candleCluster';
+import { drawLowerTfZoomOverlay, resolveLowerZoomTf, ZoomBoxRect } from '../utils/lowerTfZoom';
+import { drawHigherTfCandleOverlay, resolveHigherCandleOverlayTf } from '../utils/higherTfCandle';
+import { candleClusterStore } from '../services/candleClusterStream';
+import { CandleClusterModal } from './CandleClusterModal';
+import { ChartToolsMenu } from './ChartToolsMenu';
 import {
   ChartDrawingItem,
   ChartDrawingTool,
@@ -89,7 +98,6 @@ import {
   ArrowUpRight,
   Bell,
   Brush,
-  CalendarClock,
   ChevronDown,
   ChevronLeft,
   ChevronsRight,
@@ -99,8 +107,6 @@ import {
   Eye,
   EyeOff,
   GitCompareArrows,
-  Globe,
-  Layers,
   Minus,
   MousePointer2,
   MoveUpRight,
@@ -116,7 +122,6 @@ import {
   SkipForward,
   Square,
   Target,
-  Timer,
   Trash2,
   TrendingUp,
   Type,
@@ -175,6 +180,8 @@ interface ChartContainerProps {
   onReplayCutAt?: (barCount: number) => void;
   onReplayExit?: () => void;
   onUpdateSettings: (patch: Partial<ChartSettingsState>) => void;
+  onChangeTf?: (tf: string) => void;
+  onUpdateSessions?: (sessions: SessionDef[]) => void;
   onSimulateFromChart?: (prefill: SimPrefillTarget) => void;
   onToast: (msg: string) => void;
   showChartControls?: boolean;
@@ -349,17 +356,18 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     onReplayCutAt,
     onReplayExit,
     onUpdateSettings,
+    onChangeTf,
+    onUpdateSessions,
     onSimulateFromChart,
     onToast,
     showChartControls = true,
     toolbarMenuOpen = false,
     onHideControls,
     onFullscreenChange,
-    chartOverlayControls,
   },
   ref
 ) {
-  const { simTrades, simOrders, simAlerts, holdings, addSimAlert } = useAppData();
+  const { simTrades, simOrders, simAlerts, holdings, addSimAlert, openSimTrade, closeSimTrade, updateSimTradeTargets } = useAppData();
   const cardRef = useRef<HTMLDivElement>(null);
   const lwcHostRef = useRef<HTMLDivElement>(null);
   const cvRef = useRef<HTMLCanvasElement>(null);
@@ -370,8 +378,6 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
   const pointerXRef = useRef<number | null>(null);
   const patternMenuRef = useRef<HTMLDivElement>(null);
   const chartMenuRef = useRef<HTMLDivElement>(null);
-  const simMenuRef = useRef<HTMLDivElement>(null);
-  const macroMenuRef = useRef<HTMLDivElement>(null);
   const controlsBarRef = useRef<HTMLDivElement>(null);
   const ctxMenuRef = useRef<HTMLDivElement>(null);
 
@@ -379,8 +385,6 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
   const [paneLabels, setPaneLabels] = useState<[string, string, string]>(['', '', '']);
   const [patternMenuOpen, setPatternMenuOpen] = useState(false);
   const [chartMenuOpen, setChartMenuOpen] = useState(false);
-  const [simMenuOpen, setSimMenuOpen] = useState(false);
-  const [macroMenuOpen, setMacroMenuOpen] = useState(false);
   const [controlsIdleHidden, setControlsIdleHidden] = useState(false);
   const [countdownTick, setCountdownTick] = useState(0);
   const [awayFromLive, setAwayFromLive] = useState(false);
@@ -397,6 +401,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
   pseudoFullscreenRef.current = pseudoFullscreen;
   const isChartFullscreen = nativeFullscreen || pseudoFullscreen;
   const [macroNowMs, setMacroNowMs] = useState<number>(() => Date.now());
+  const [isClusterModalOpen, setIsClusterModalOpen] = useState(false);
   const { events: macroEvents } = useMacroCalendarEvents(true);
   const relevantMacroEvents = useMemo(
     () => filterRelevantHighEvents(macroEvents, sym, src),
@@ -440,6 +445,16 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     tf: '',
     bars: [],
   });
+  const ltfCandlesRef = useRef<{ key: string; tf: string; bars: Candle[] }>({
+    key: '',
+    tf: '',
+    bars: [],
+  });
+  const htfOverlayCandlesRef = useRef<{ key: string; tf: string; bars: Candle[] }>({
+    key: '',
+    tf: '',
+    bars: [],
+  });
   const drawingKey = `${sym}|${src}|${tf}`;
   const currentDrawings = drawingsByKey[drawingKey] || [];
   const [shiftHeld, setShiftHeld] = useState(false);
@@ -457,7 +472,6 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       null
     )
   );
-  const [compareInput, setCompareInput] = useState('');
   const [compareCandles, setCompareCandles] = useState<Candle[]>([]);
   const [compareLoading, setCompareLoading] = useState(false);
   const [compareError, setCompareError] = useState('');
@@ -491,12 +505,6 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       if (chartMenuRef.current && !chartMenuRef.current.contains(e.target as Node)) {
         setChartMenuOpen(false);
       }
-      if (simMenuRef.current && !simMenuRef.current.contains(e.target as Node)) {
-        setSimMenuOpen(false);
-      }
-      if (macroMenuRef.current && !macroMenuRef.current.contains(e.target as Node)) {
-        setMacroMenuOpen(false);
-      }
       if (ctxMenuRef.current && !ctxMenuRef.current.contains(e.target as Node)) {
         setCtxMenu(null);
       }
@@ -505,8 +513,6 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       if (e.key === 'Escape') {
         setPatternMenuOpen(false);
         setChartMenuOpen(false);
-        setSimMenuOpen(false);
-        setMacroMenuOpen(false);
         setCtxMenu(null);
         if (replayPickMode) onReplayTogglePick?.(false);
         if (pseudoFullscreenRef.current) setPseudoFullscreen(false);
@@ -538,9 +544,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     if (!showChartControls || !hoverReveal) return;
     const host = lwcHostRef.current?.parentElement;
     if (!host) return;
-    const anyMenuOpen = Boolean(
-      toolbarMenuOpen || macroMenuOpen || simMenuOpen || chartMenuOpen
-    );
+    const anyMenuOpen = Boolean(toolbarMenuOpen || chartMenuOpen);
     if (anyMenuOpen) {
       setControlsIdleHidden(false);
       return;
@@ -584,7 +588,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       host.removeEventListener('pointermove', onMove);
       host.removeEventListener('pointerleave', onLeave);
     };
-  }, [showChartControls, hoverReveal, toolbarMenuOpen, macroMenuOpen, simMenuOpen, chartMenuOpen]);
+  }, [showChartControls, hoverReveal, toolbarMenuOpen, chartMenuOpen]);
 
   useEffect(() => {
     if (!showChartControls || (!autoHide2s && !hoverReveal)) {
@@ -593,9 +597,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     }
     if (!autoHide2s) return;
     if (controlsIdleHidden) return;
-    const anyMenuOpen = Boolean(
-      toolbarMenuOpen || macroMenuOpen || simMenuOpen || chartMenuOpen
-    );
+    const anyMenuOpen = Boolean(toolbarMenuOpen || chartMenuOpen);
     if (anyMenuOpen) return;
 
     let timer: number | null = null;
@@ -649,8 +651,6 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     autoHide2s,
     controlsIdleHidden,
     toolbarMenuOpen,
-    macroMenuOpen,
-    simMenuOpen,
     chartMenuOpen,
   ]);
 
@@ -2200,6 +2200,126 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       });
     }
 
+    const overlayVolReservedH =
+      !isClean && st.volumeUnderlayOn !== false ? Math.round(pH * 0.13) : 14;
+
+    // Current Candle Footprint / Cluster Chart Overlay (10 small levels from Low to High, Sellers × Buyers, Body Box)
+    let clusterRect: ZoomBoxRect | null = null;
+    if (st.candleClusterOn !== false && n > 0) {
+      const curBar = c[n - 1];
+      const trades = candleClusterStore.getTradesForCandle(curBar.t);
+      const clusterData = computeCandleCluster(curBar, st.candleClusterLevels || 10, trades);
+      const curX = xOf(n - 1);
+      clusterRect = drawCandleClusterOverlay({
+        ctx: g,
+        candle: curBar,
+        clusterData,
+        xOfCurrent: curX,
+        yOfPrice: yOf,
+        slotWidth: slot,
+        plotLeftX: leftLabelX + 2,
+        plotRightX: W - padR,
+        plotTopY: pTop,
+        plotHeight: pH,
+        theme: latestRef.current.theme,
+        upColor: C.up,
+        downColor: C.down,
+        bgColor: C.bg,
+        compact: W < 800,
+        candles: c,
+        visibleFromIdx: i0,
+        visibleToIdx: i1,
+        xOfIdx: xOf,
+        volumeReservedH: overlayVolReservedH,
+      });
+    }
+
+    // Zoomed Lower-Timeframe Live Price Line Chart in blank area inside chart
+    let ltfZoomRect: ZoomBoxRect | null = null;
+    if (st.lowerTfZoomOn !== false && n > 0) {
+      const resolvedLtf = resolveLowerZoomTf(latestRef.current.tf, st.lowerTfZoomTf, latestRef.current.src);
+      if (resolvedLtf) {
+        const ltfBars =
+          ltfCandlesRef.current.key === baseFeedKey && ltfCandlesRef.current.tf === resolvedLtf
+            ? ltfCandlesRef.current.bars
+            : [];
+        const trades = candleClusterStore.getTradesForCandle(c[n - 1].t);
+        ltfZoomRect = drawLowerTfZoomOverlay({
+          ctx: g,
+          candles: c,
+          lowerCandles: ltfBars,
+          lowerTf: resolvedLtf,
+          liveTrades: trades,
+          visibleFromIdx: i0,
+          visibleToIdx: i1,
+          xOfIdx: xOf,
+          yOfPrice: yOf,
+          slotWidth: slot,
+          plotLeftX: leftLabelX + 2,
+          plotRightX: W - padR,
+          plotTopY: pTop,
+          plotHeight: pH,
+          theme: latestRef.current.theme,
+          upColor: C.up,
+          downColor: C.down,
+          bgColor: C.bg,
+          avoidRects: clusterRect ? [clusterRect] : [],
+          volumeReservedH: overlayVolReservedH,
+          compact: W < 760,
+        });
+      }
+    }
+
+    // Enclosed Higher-Timeframe Forming Single Candle Overlay in unutilised chart space
+    if (st.higherTfCandleOn !== false && n > 0) {
+      const resolvedHtf = resolveHigherCandleOverlayTf(
+        latestRef.current.tf,
+        st.higherTfCandleTf,
+        latestRef.current.src
+      );
+      if (resolvedHtf) {
+        const htfBars =
+          resolvedHtf === '1d' &&
+          dailyCandlesRef.current.key === baseFeedKey &&
+          dailyCandlesRef.current.bars.length > 0
+            ? dailyCandlesRef.current.bars
+            : htfOverlayCandlesRef.current.key === baseFeedKey &&
+                htfOverlayCandlesRef.current.tf === resolvedHtf
+              ? htfOverlayCandlesRef.current.bars
+              : htfCandlesRef.current.key === baseFeedKey &&
+                  htfCandlesRef.current.tf === resolvedHtf
+                ? htfCandlesRef.current.bars
+                : [];
+        const avoidList: ZoomBoxRect[] = [];
+        if (clusterRect) avoidList.push(clusterRect);
+        if (ltfZoomRect) avoidList.push(ltfZoomRect);
+        drawHigherTfCandleOverlay({
+          ctx: g,
+          candles: c,
+          htfCandles: htfBars,
+          currentTf: latestRef.current.tf,
+          higherTf: resolvedHtf,
+          src: latestRef.current.src,
+          visibleFromIdx: i0,
+          visibleToIdx: i1,
+          xOfIdx: xOf,
+          yOfPrice: yOf,
+          slotWidth: slot,
+          plotLeftX: leftLabelX + 2,
+          plotRightX: W - padR,
+          plotTopY: pTop,
+          plotHeight: pH,
+          theme: latestRef.current.theme,
+          upColor: C.up,
+          downColor: C.down,
+          bgColor: C.bg,
+          avoidRects: avoidList,
+          volumeReservedH: overlayVolReservedH,
+          compact: W < 760,
+        });
+      }
+    }
+
     // Enhanced Volume Profile (VRVP / Recent 100 / Full History + Buy/Sell Split + VAH/VAL/POC)
     if (!isClean && st.vpOn) {
       const vpRange = st.vpRange || 'visible';
@@ -2745,9 +2865,23 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     settings.refOffscreenBadgesOn,
     settings.refMidZoneOn,
     settings.refPctAndBiasOn,
+    settings.candleClusterOn,
+    settings.candleClusterLevels,
+    settings.lowerTfZoomOn,
+    settings.lowerTfZoomTf,
+    settings.higherTfCandleOn,
+    settings.higherTfCandleTf,
     relevantMacroEvents,
     scheduleOverlay,
   ]);
+
+  // Repaint overlay smoothly whenever live trades arrive for the current candle cluster
+  useEffect(() => {
+    const unsub = candleClusterStore.subscribe(() => {
+      scheduleOverlay();
+    });
+    return unsub;
+  }, [scheduleOverlay]);
 
   // Fetch daily candles (for Today Open, Week/Month H/L, Prev Day/Week/Month H/L) when enabled
   useEffect(() => {
@@ -2844,6 +2978,90 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     settings.htfCandleLevelsOn,
     settings.prevHtfLevelsOn,
     settings.htfCandleTf,
+    scheduleOverlay,
+  ]);
+
+  // Fetch lower timeframe candles for the Live Price Zoom Line inset
+  useEffect(() => {
+    if (settings.lowerTfZoomOn === false || !sym) return;
+    const resolvedLtf = resolveLowerZoomTf(tf, settings.lowerTfZoomTf, src);
+    if (!resolvedLtf) {
+      ltfCandlesRef.current = { key: '', tf: '', bars: [] };
+      scheduleOverlay();
+      return;
+    }
+
+    let alive = true;
+    const key = `${sym}|${src}|${dataSource}`;
+    const load = async () => {
+      try {
+        const bars = await loadKlines(sym, resolvedLtf, 72, src === 'bn' ? dataSource : src);
+        if (!alive || !bars.length) return;
+        ltfCandlesRef.current = { key, tf: resolvedLtf, bars };
+        scheduleOverlay();
+      } catch {
+        // gracefully keep live ticks / active bars fallback
+      }
+    };
+    load();
+    const refreshMs = resolvedLtf === '1s' ? 5_000 : resolvedLtf === '1m' ? 12_000 : 25_000;
+    const timer = setInterval(() => {
+      if (!document.hidden) load();
+    }, refreshMs);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [
+    sym,
+    src,
+    tf,
+    dataSource,
+    settings.lowerTfZoomOn,
+    settings.lowerTfZoomTf,
+    scheduleOverlay,
+  ]);
+
+  // Fetch higher timeframe candles for the enclosed HTF Forming Candle overlay
+  useEffect(() => {
+    if (settings.higherTfCandleOn === false || !sym) return;
+    const resolvedHtf = resolveHigherCandleOverlayTf(tf, settings.higherTfCandleTf, src);
+    if (!resolvedHtf || resolvedHtf === tf) {
+      htfOverlayCandlesRef.current = { key: '', tf: '', bars: [] };
+      scheduleOverlay();
+      return;
+    }
+    if (src === 'nse' && !['1d', '1wk', '1M'].includes(resolvedHtf)) return;
+
+    const fetchTf = resolvedHtf === '4h' && src === 'yf' ? '1h' : resolvedHtf;
+    const limit = resolvedHtf === '4h' && src === 'yf' ? 48 : 24;
+    let alive = true;
+    const key = `${sym}|${src}|${dataSource}`;
+    const load = async () => {
+      try {
+        const bars = await loadKlines(sym, fetchTf, limit, src === 'bn' ? dataSource : src);
+        if (!alive || !bars.length) return;
+        htfOverlayCandlesRef.current = { key, tf: resolvedHtf, bars };
+        scheduleOverlay();
+      } catch {
+        // fallback aggregates directly from active chart candles
+      }
+    };
+    load();
+    const timer = setInterval(() => {
+      if (!document.hidden) load();
+    }, 60_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [
+    sym,
+    src,
+    tf,
+    dataSource,
+    settings.higherTfCandleOn,
+    settings.higherTfCandleTf,
     scheduleOverlay,
   ]);
 
@@ -3212,6 +3430,182 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     scheduleOverlay();
   }, [scheduleOverlay, syncBaselineTo]);
 
+  const fitAllView = useCallback(() => {
+    const n = latestRef.current.candles.length;
+    if (!n) return;
+    const lw = lwRef.current;
+    resumeAutoScroll();
+    lw.view.off = -2;
+    lw.view.count = clamp(n + 2, 15, Math.max(30, Math.min(n + 2, 600)));
+    if (lw.chart) lw.chart.priceScale('right').applyOptions({ autoScale: true });
+    applyView();
+  }, [applyView, resumeAutoScroll]);
+
+  const resetChartView = useCallback(() => {
+    const n = latestRef.current.candles.length || 120;
+    const lw = lwRef.current;
+    resumeAutoScroll();
+    lw.view.count = Math.min(120, n);
+    lw.view.off = -2;
+    if (lw.chart) lw.chart.priceScale('right').applyOptions({ autoScale: true });
+    applyView();
+  }, [applyView, resumeAutoScroll]);
+
+  const exportChartPng = useCallback(() => {
+    const cv = cvRef.current;
+    const lw = lwRef.current;
+    const c = latestRef.current.candles;
+    if (!cv || !c.length || !lw.chart) {
+      onToast('Chart is not ready to export.');
+      return;
+    }
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = cv.clientWidth || cv.width / dpr;
+    const chartH = cv.clientHeight || cv.height / dpr;
+    const activePaneExports: { chart: any; h: number; slotIdx: number }[] = [];
+    for (let s = 0; s < lw.panes.length; s++) {
+      const pw = paneWrapRefs.current[s];
+      const pc = lw.panes[s]?.chart;
+      if (pw && pw.style.display !== 'none' && pc) {
+        activePaneExports.push({ chart: pc, h: pw.clientHeight || 135, slotIdx: s });
+      }
+    }
+    const totalPaneH = activePaneExports.reduce((a, b) => a + b.h, 0);
+    const headH = 112;
+    const footH = 26;
+    const out = document.createElement('canvas');
+    out.width = Math.round(cssW * dpr);
+    out.height = Math.round((headH + chartH + totalPaneH + footH) * dpr);
+    const g = out.getContext('2d');
+    if (!g) return;
+    g.scale(dpr, dpr);
+    const C = getCssColors(latestRef.current.theme);
+    g.fillStyle = C.bg;
+    g.fillRect(0, 0, cssW, headH + chartH + totalPaneH + footH);
+    g.fillStyle = C.acc2;
+    g.fillRect(0, 0, 5, headH);
+
+    const asset = assetOf(sym);
+    const displayName =
+      src === 'nse'
+        ? YF_NAMES[sym + '.NS']?.[0] || sym
+        : src === 'yf'
+          ? YF_NAMES[sym]?.[0] || sym
+          : asset.n || asset.l || sym;
+    const end = c.length - lw.view.off;
+    const first = Math.max(0, Math.floor(end - lw.view.count));
+    const last = Math.min(c.length - 1, Math.ceil(end) - 1);
+    const bars = Math.max(0, last - first + 1);
+    const range = bars ? `${istStamp(c[first].t)}  —  ${istStamp(c[last].t)}` : 'Range unavailable';
+    const source =
+      src === 'nse'
+        ? 'NSE · MarketAPI2 stock_hist'
+        : src === 'yf'
+          ? 'Yahoo Finance'
+          : 'Binance Auto (Fastest)';
+    const taken = new Date();
+    const fitText = (txt: string, max: number) => {
+      let s = txt;
+      while (s.length > 4 && g.measureText(s).width > max) s = s.slice(0, -2) + '…';
+      return s;
+    };
+
+    g.textBaseline = 'alphabetic';
+    g.textAlign = 'left';
+    g.fillStyle = C.mute;
+    g.font = '700 10px "Plus Jakarta Sans", system-ui, sans-serif';
+    g.fillText('TRACKERDESK  /  CHART SNAPSHOT', 18, 18);
+    g.fillStyle = C.tx;
+    g.font = '700 20px "Plus Jakarta Sans", system-ui, sans-serif';
+    g.fillText(fitText(`${displayName}  (${sym})`, cssW - 36), 18, 42);
+    g.fillStyle = C.acc2;
+    g.font = '600 12px "Plus Jakarta Sans", system-ui, sans-serif';
+    g.fillText(fitText(`${tf} timeframe  ·  ${bars} candles  ·  ${source}`, cssW - 36), 18, 63);
+    g.fillStyle = C.mute;
+    g.font = '12px "JetBrains Mono", monospace';
+    g.fillText(fitText(`Visible range: ${range}`, cssW - 36), 18, 83);
+    g.font = '11px "JetBrains Mono", monospace';
+    g.fillText(fitText(`Exported: ${istStamp(taken.getTime())}`, cssW - 36), 18, 102);
+
+    g.strokeStyle = C.line;
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(16, headH - 1);
+    g.lineTo(cssW - 16, headH - 1);
+    g.stroke();
+
+    try {
+      g.drawImage(lw.chart.takeScreenshot(), 0, headH, cssW, chartH);
+    } catch {
+      // ignore
+    }
+    g.drawImage(cv, 0, headH, cssW, chartH);
+    let curY = headH + chartH;
+    for (const pe of activePaneExports) {
+      try {
+        g.drawImage(pe.chart.takeScreenshot(), 0, curY, cssW, pe.h);
+      } catch {
+        // ignore
+      }
+      const pcv = paneCvRefs.current[pe.slotIdx];
+      if (pcv) {
+        try {
+          g.drawImage(pcv, 0, curY, cssW, pe.h);
+        } catch {
+          // ignore
+        }
+      }
+      curY += pe.h;
+    }
+    const fy = headH + chartH + totalPaneH;
+    g.strokeStyle = C.line;
+    g.beginPath();
+    g.moveTo(16, fy);
+    g.lineTo(cssW - 16, fy);
+    g.stroke();
+    g.fillStyle = C.mute;
+    g.font = '10px "Plus Jakarta Sans", system-ui, sans-serif';
+    g.fillText('Educational chart analysis · not financial advice', 18, fy + 17);
+
+    const stamp = taken.toISOString().replace(/[:.]/g, '-');
+    const fname = `trackerdesk-${sym}-${tf}-${stamp}.png`;
+    out.toBlob((blob) => {
+      if (!blob) {
+        onToast('PNG export failed.');
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fname;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    }, 'image/png');
+  }, [onToast, src, sym, tf]);
+
+  const toggleChartFullscreen = useCallback(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    if (document.fullscreenElement === el) {
+      document.exitFullscreen().catch(() => {
+        setNativeFullscreen(false);
+      });
+      setPseudoFullscreen(false);
+      return;
+    }
+    if (pseudoFullscreenRef.current) {
+      setPseudoFullscreen(false);
+      return;
+    }
+    if (typeof el.requestFullscreen === 'function') {
+      el.requestFullscreen().catch(() => {
+        setPseudoFullscreen(true);
+      });
+    } else {
+      setPseudoFullscreen(true);
+    }
+  }, []);
+
   useImperativeHandle(
     ref,
     () => ({
@@ -3225,23 +3619,10 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
         applyView();
       },
       fitAll() {
-        const n = latestRef.current.candles.length;
-        if (!n) return;
-        const lw = lwRef.current;
-        resumeAutoScroll();
-        lw.view.off = -2;
-        lw.view.count = clamp(n + 2, 15, Math.max(30, Math.min(n + 2, 600)));
-        if (lw.chart) lw.chart.priceScale('right').applyOptions({ autoScale: true });
-        applyView();
+        fitAllView();
       },
       resetView() {
-        const n = latestRef.current.candles.length || 120;
-        const lw = lwRef.current;
-        resumeAutoScroll();
-        lw.view.count = Math.min(120, n);
-        lw.view.off = -2;
-        if (lw.chart) lw.chart.priceScale('right').applyOptions({ autoScale: true });
-        applyView();
+        resetChartView();
       },
       panByFraction(fraction: number) {
         const n = latestRef.current.candles.length;
@@ -3266,160 +3647,13 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
         applyView();
       },
       exportPng() {
-        const cv = cvRef.current;
-        const lw = lwRef.current;
-        const c = latestRef.current.candles;
-        if (!cv || !c.length || !lw.chart) {
-          onToast('Chart is not ready to export.');
-          return;
-        }
-        const dpr = window.devicePixelRatio || 1;
-        const cssW = cv.clientWidth || cv.width / dpr;
-        const chartH = cv.clientHeight || cv.height / dpr;
-        const activePaneExports: { chart: any; h: number; slotIdx: number }[] = [];
-        for (let s = 0; s < lw.panes.length; s++) {
-          const pw = paneWrapRefs.current[s];
-          const pc = lw.panes[s]?.chart;
-          if (pw && pw.style.display !== 'none' && pc) {
-            activePaneExports.push({ chart: pc, h: pw.clientHeight || 135, slotIdx: s });
-          }
-        }
-        const totalPaneH = activePaneExports.reduce((a, b) => a + b.h, 0);
-        const headH = 112;
-        const footH = 26;
-        const out = document.createElement('canvas');
-        out.width = Math.round(cssW * dpr);
-        out.height = Math.round((headH + chartH + totalPaneH + footH) * dpr);
-        const g = out.getContext('2d');
-        if (!g) return;
-        g.scale(dpr, dpr);
-        const C = getCssColors(latestRef.current.theme);
-        g.fillStyle = C.bg;
-        g.fillRect(0, 0, cssW, headH + chartH + totalPaneH + footH);
-        g.fillStyle = C.acc2;
-        g.fillRect(0, 0, 5, headH);
-
-        const asset = assetOf(sym);
-        const displayName =
-          src === 'nse'
-            ? YF_NAMES[sym + '.NS']?.[0] || sym
-            : src === 'yf'
-              ? YF_NAMES[sym]?.[0] || sym
-              : asset.n || asset.l || sym;
-        const end = c.length - lw.view.off;
-        const first = Math.max(0, Math.floor(end - lw.view.count));
-        const last = Math.min(c.length - 1, Math.ceil(end) - 1);
-        const bars = Math.max(0, last - first + 1);
-        const range = bars ? `${istStamp(c[first].t)}  —  ${istStamp(c[last].t)}` : 'Range unavailable';
-        const source =
-          src === 'nse'
-            ? 'NSE · MarketAPI2 stock_hist'
-            : src === 'yf'
-              ? 'Yahoo Finance'
-              : 'Binance Auto (Fastest)';
-        const taken = new Date();
-        const fitText = (txt: string, max: number) => {
-          let s = txt;
-          while (s.length > 4 && g.measureText(s).width > max) s = s.slice(0, -2) + '…';
-          return s;
-        };
-
-        g.textBaseline = 'alphabetic';
-        g.textAlign = 'left';
-        g.fillStyle = C.mute;
-        g.font = '700 10px "Plus Jakarta Sans", system-ui, sans-serif';
-        g.fillText('TRACKERDESK  /  CHART SNAPSHOT', 18, 18);
-        g.fillStyle = C.tx;
-        g.font = '700 20px "Plus Jakarta Sans", system-ui, sans-serif';
-        g.fillText(fitText(`${displayName}  (${sym})`, cssW - 36), 18, 42);
-        g.fillStyle = C.acc2;
-        g.font = '600 12px "Plus Jakarta Sans", system-ui, sans-serif';
-        g.fillText(fitText(`${tf} timeframe  ·  ${bars} candles  ·  ${source}`, cssW - 36), 18, 63);
-        g.fillStyle = C.mute;
-        g.font = '12px "JetBrains Mono", monospace';
-        g.fillText(fitText(`Visible range: ${range}`, cssW - 36), 18, 83);
-        g.font = '11px "JetBrains Mono", monospace';
-        g.fillText(fitText(`Exported: ${istStamp(taken.getTime())}`, cssW - 36), 18, 102);
-
-        g.strokeStyle = C.line;
-        g.lineWidth = 1;
-        g.beginPath();
-        g.moveTo(16, headH - 1);
-        g.lineTo(cssW - 16, headH - 1);
-        g.stroke();
-
-        try {
-          g.drawImage(lw.chart.takeScreenshot(), 0, headH, cssW, chartH);
-        } catch {
-          // ignore
-        }
-        g.drawImage(cv, 0, headH, cssW, chartH);
-        let curY = headH + chartH;
-        for (const pe of activePaneExports) {
-          try {
-            g.drawImage(pe.chart.takeScreenshot(), 0, curY, cssW, pe.h);
-          } catch {
-            // ignore
-          }
-          const pcv = paneCvRefs.current[pe.slotIdx];
-          if (pcv) {
-            try {
-              g.drawImage(pcv, 0, curY, cssW, pe.h);
-            } catch {
-              // ignore
-            }
-          }
-          curY += pe.h;
-        }
-        const fy = headH + chartH + totalPaneH;
-        g.strokeStyle = C.line;
-        g.beginPath();
-        g.moveTo(16, fy);
-        g.lineTo(cssW - 16, fy);
-        g.stroke();
-        g.fillStyle = C.mute;
-        g.font = '10px "Plus Jakarta Sans", system-ui, sans-serif';
-        g.fillText('Educational chart analysis · not financial advice', 18, fy + 17);
-
-        const stamp = taken.toISOString().replace(/[:.]/g, '-');
-        const fname = `trackerdesk-${sym}-${tf}-${stamp}.png`;
-        out.toBlob((blob) => {
-          if (!blob) {
-            onToast('PNG export failed.');
-            return;
-          }
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = fname;
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(url), 1500);
-        }, 'image/png');
+        exportChartPng();
       },
       toggleFullscreen() {
-        const el = cardRef.current;
-        if (!el) return;
-        if (document.fullscreenElement === el) {
-          document.exitFullscreen().catch(() => {
-            setNativeFullscreen(false);
-          });
-          setPseudoFullscreen(false);
-          return;
-        }
-        if (pseudoFullscreenRef.current) {
-          setPseudoFullscreen(false);
-          return;
-        }
-        if (typeof el.requestFullscreen === 'function') {
-          el.requestFullscreen().catch(() => {
-            setPseudoFullscreen(true);
-          });
-        } else {
-          setPseudoFullscreen(true);
-        }
+        toggleChartFullscreen();
       },
     }),
-    [applyView, dataSource, onToast, src, sym, tf]
+    [applyView, exportChartPng, fitAllView, pauseAutoScroll, resetChartView, resumeAutoScroll, toggleChartFullscreen]
   );
 
   // Initialize LightweightCharts instance once
@@ -3668,8 +3902,8 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
 
     const mapCompareTf = (t: string): string => {
       if (YF_TF[t]) return t;
-      if (t === '1s' || t === '3m') return '5m';
-      if (t === '2h' || t === '4h' || t === '6h' || t === '12h') return '1h';
+      if (t === '1s') return '5m';
+      if (t === '4h') return '1h';
       if (t === '3d') return '1d';
       if (t === '1w' || t === '1M') return '1wk';
       return '1d';
@@ -4561,7 +4795,10 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     for (const t of simTrades) {
       if (t.status !== 'OPEN' || !matchesChartSym(t.symbol, t.source)) continue;
       const isLong = t.side === 'LONG';
-      addPL(t.entryPrice, isLong ? '#10b981' : '#ef4444', `${t.side} ${t.leverage}x`, 2, 0);
+      const markPrice = candles[candles.length - 1]?.c || t.entryPrice;
+      const usdInr = 84.5;
+      const title = formatQuickTradeLineTitle(t, markPrice, usdInr, settings.quickTradeShowPnl !== false);
+      addPL(t.entryPrice, isLong ? '#10b981' : '#ef4444', title, 2, 0);
       addPL(t.stopLoss, '#f43f5e', 'SL', 1, 2);
       if (t.tp1Price && !t.tp1Executed) addPL(t.tp1Price, '#10b981', 'TP1', 1, 1);
       addPL(t.takeProfit, '#10b981', 'TP', 1, 2);
@@ -4859,6 +5096,171 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
         >
           <div ref={lwcHostRef} className="w-full h-full" />
 
+          {/* 1-Click Quick Trade Execution Widget on Chart */}
+          {settings.quickTradeOn !== false && candles.length > 0 && (() => {
+            const quote = deriveBidAskQuote(candles, groupedBook, src);
+            const lastClose = candles[candles.length - 1]?.c || 0;
+            const bid = quote ? quote.bid : lastClose;
+            const ask = quote ? quote.ask : lastClose;
+            const minLot = resolveMinLotSize(sym, src, lastClose);
+            const lotMult = settings.quickTradeLotMult || 1;
+            const qty = minLot * lotMult;
+            const leverage = settings.quickTradeLeverage || 150;
+            const currency = src === 'nse' ? 'INR' : 'USD';
+            const notionalUsd = (ask * qty) / (currency === 'INR' ? 84.5 : 1);
+            const marginNeeded = notionalUsd / leverage;
+
+            const slTpOn = settings.quickTradeSlTpOn !== false;
+            const slPct = settings.quickTradeSlPct ?? 1.5;
+            const tpPct = settings.quickTradeTpPct ?? 3.0;
+
+            const buySl = slTpOn ? Number((ask * (1 - slPct / 100)).toFixed(priceDecimalsFor(ask))) : undefined;
+            const buyTp = slTpOn ? Number((ask * (1 + tpPct / 100)).toFixed(priceDecimalsFor(ask))) : undefined;
+            const sellSl = slTpOn ? Number((bid * (1 + slPct / 100)).toFixed(priceDecimalsFor(bid))) : undefined;
+            const sellTp = slTpOn ? Number((bid * (1 - tpPct / 100)).toFixed(priceDecimalsFor(bid))) : undefined;
+
+            const handleBuy = async () => {
+              try {
+                await openSimTrade({
+                  symbol: sym,
+                  source: src,
+                  side: 'LONG',
+                  qty,
+                  entryPrice: ask,
+                  stopLoss: buySl,
+                  takeProfit: buyTp,
+                  leverage,
+                  marginUsedUsd: marginNeeded,
+                  currency,
+                  notes: `1-Click Quick Trade LONG (${leverage}x, SL:${slPct}%, TP:${tpPct}%)`,
+                });
+                onToast(`Quick Trade: Bought ${formatLotQty(qty)} ${sym} @ ${fp(ask)} (${leverage}x)`);
+              } catch (err: any) {
+                onToast(err?.message || 'Failed to execute quick trade');
+              }
+            };
+
+            const handleSell = async () => {
+              try {
+                await openSimTrade({
+                  symbol: sym,
+                  source: src,
+                  side: 'SHORT',
+                  qty,
+                  entryPrice: bid,
+                  stopLoss: sellSl,
+                  takeProfit: sellTp,
+                  leverage,
+                  marginUsedUsd: marginNeeded,
+                  currency,
+                  notes: `1-Click Quick Trade SHORT (${leverage}x, SL:${slPct}%, TP:${tpPct}%)`,
+                });
+                onToast(`Quick Trade: Sold ${formatLotQty(qty)} ${sym} @ ${fp(bid)} (${leverage}x)`);
+              } catch (err: any) {
+                onToast(err?.message || 'Failed to execute quick trade');
+              }
+            };
+
+            const activeSymbolTrades = simTrades.filter(
+              (t) => t.status === 'OPEN' && matchesChartSym(t.symbol, t.source)
+            );
+
+            return (
+              <div className="absolute top-12 left-3 z-30 flex flex-col gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-xl text-xs max-w-xs">
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-3 text-[10px] text-slate-500 font-mono px-0.5">
+                    <span>Lot: <strong className="text-slate-800 dark:text-slate-100">{formatLotQty(qty)}</strong></span>
+                    <span>Lev: <strong className="text-blue-600 dark:text-blue-400">{leverage}×</strong></span>
+                    {slTpOn && <span className="text-amber-600 dark:text-amber-400">SL {slPct}% · TP {tpPct}%</span>}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleSell}
+                      className="flex-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-[11px] shadow transition-colors cursor-pointer flex flex-col items-center"
+                    >
+                      <span>SELL / SHORT</span>
+                      <span className="font-mono text-[10px] opacity-95 tabular-nums">{fp(bid)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleBuy}
+                      className="flex-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] shadow transition-colors cursor-pointer flex flex-col items-center"
+                    >
+                      <span>BUY / LONG</span>
+                      <span className="font-mono text-[10px] opacity-95 tabular-nums">{fp(ask)}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Open Trades Management on Chart */}
+                {activeSymbolTrades.length > 0 && (
+                  <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Open Positions ({activeSymbolTrades.length})
+                    </div>
+                    <div className="space-y-1 max-h-36 overflow-y-auto">
+                      {activeSymbolTrades.map((t) => {
+                        const mtm = computeSimTradeMtm(t, lastClose, 84.5);
+                        const isLong = t.side === 'LONG';
+                        const pnlCol = mtm.pnlUsd >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400';
+                        return (
+                          <div
+                            key={t.id}
+                            className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-[10.5px]"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1">
+                                <span className={isLong ? 'text-emerald-600' : 'text-rose-600'}>{t.side}</span>
+                                <span>{t.leverage}×</span>
+                                <span className="font-mono text-slate-400">{formatLotQty(t.qty)}</span>
+                              </div>
+                              <div className={`font-mono font-bold ${pnlCol}`}>
+                                {formatSignedUsd(mtm.pnlUsd)} ({mtm.roePct >= 0 ? '+' : ''}{mtm.roePct.toFixed(1)}%)
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await updateSimTradeTargets(t.id, { stopLoss: t.entryPrice });
+                                    onToast(`Moved SL to Break-Even (${fp(t.entryPrice)})`);
+                                  } catch (err: any) {
+                                    onToast(err?.message || 'Failed to update SL');
+                                  }
+                                }}
+                                title="Move SL to Break-Even"
+                                className="px-1.5 py-0.5 rounded border border-blue-500/40 text-[9.5px] font-mono font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 cursor-pointer"
+                              >
+                                BE
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await closeSimTrade(t, lastClose, mtm.pnlUsd);
+                                    onToast(`Closed ${t.side} trade @ ${fp(lastClose)} (${formatSignedUsd(mtm.pnlUsd)})`);
+                                  } catch (err: any) {
+                                    onToast(err?.message || 'Failed to close trade');
+                                  }
+                                }}
+                                title="Close Trade"
+                                className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[9.5px] font-mono font-semibold cursor-pointer"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Top-Left Stacked HUD: Hovered OHLCV Strip + Benchmark Comparison */}
           <div className="absolute top-2 left-16 z-20 flex flex-col items-start gap-1 pointer-events-none max-w-[calc(100%-15rem)]">
             {candles.length > 0 && activeBar && (
@@ -5134,45 +5536,11 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
             )}
           </div>
 
-          {/* Single-Row Top Right Chart Control Bar (7 Named Groups + Group/Auto-Hide Controls) */}
+          {/* Single Unified Tools Button (All Analysis, Indicators, Chart, Overlays, Macro, Draw & Sim) */}
           {showChartControls && !controlsIdleHidden && (() => {
-            const grpEnabled = (id: ChartControlGroupId) => settings.controlGroups?.[id] !== false;
-            const showGrpNames = settings.showGroupNames !== false;
-            const grpLabelCls =
-              'text-[9.5px] font-medium text-slate-500 dark:text-slate-400 leading-none px-1 select-none whitespace-nowrap';
-            const shellCls =
-              'inline-flex items-center h-[26px] rounded-lg border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm shadow-md divide-x divide-slate-200/80 dark:divide-slate-800 shrink-0';
-            const toggleableGroups = CHART_CONTROL_GROUPS.filter((g) => g.id !== 'options');
-            const hiddenGrpCount = toggleableGroups.filter((g) => !grpEnabled(g.id)).length;
-            const hideGrp = (id: ChartControlGroupId) =>
-              onUpdateSettings({
-                controlGroups: {
-                  ...DEFAULT_CONTROL_GROUPS,
-                  ...settings.controlGroups,
-                  [id]: false,
-                },
-              });
-            const renderGrpHead = (id: ChartControlGroupId, label: string) =>
-              showGrpNames ? (
-                <div className="flex items-center gap-1 px-1 leading-none">
-                  <span className="text-[9.5px] font-medium text-slate-500 dark:text-slate-400 select-none whitespace-nowrap">
-                    {label}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => hideGrp(id)}
-                    title={`Hide ${label} group`}
-                    aria-label={`Hide ${label} group`}
-                    className="opacity-0 group-hover/grp:opacity-100 focus-visible:opacity-100 text-slate-400 hover:text-rose-500 transition-opacity cursor-pointer"
-                  >
-                    <X className="w-2.5 h-2.5" />
-                  </button>
-                </div>
-              ) : null;
-            const anyMenuOpenNow = Boolean(
-              toolbarMenuOpen || macroMenuOpen || simMenuOpen || chartMenuOpen
-            );
-            const activeToolsCount = [
+            const activeCount = [
+              !settings.cleanChart,
+              (settings.panes?.length ?? (settings.pane && settings.pane !== 'none' ? 1 : 0)) > 0,
               drawPanelOpen,
               currentDrawings.length > 0 && showDrawings,
               compareConfig != null,
@@ -5180,214 +5548,11 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
             ].filter(Boolean).length;
 
             return (
-          <div
-            ref={controlsBarRef}
-            className="absolute top-2 right-2 z-20 max-w-[calc(100%-4.5rem)] flex flex-wrap items-end justify-end gap-1 pointer-events-none"
-          >
-            {chartOverlayControls && (
-              <div className="pointer-events-auto max-w-full">
-                {chartOverlayControls}
-              </div>
-            )}
-
-            {/* Group 4: S/R & Sessions */}
-            {grpEnabled('levels') && (
-            <div
-              className="group/grp pointer-events-auto flex flex-col items-start gap-0.5 shrink-0"
-              title="Group: S/R & Sessions (Next Support/Resistance & Global Sessions)"
-            >
-              {renderGrpHead('levels', 'S/R & Sess')}
-              <div className={shellCls}>
-                <button
-                  type="button"
-                  onClick={() => onUpdateSettings({ keyLevelsOn: settings.keyLevelsOn === false })}
-                  aria-pressed={settings.keyLevelsOn !== false}
-                  title={
-                    settings.keyLevelsOn !== false
-                      ? 'Hide Next Support, Resistance & Breakout lines'
-                      : 'Show Next Support, Resistance & Breakout lines on chart'
-                  }
-                  className={`flex items-center gap-1 h-full px-1.5 rounded-l-[7px] text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    settings.keyLevelsOn !== false
-                      ? 'text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800'
-                      : 'text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {settings.keyLevelsOn !== false ? (
-                    <Layers className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  ) : (
-                    <EyeOff className="w-3 h-3 shrink-0" />
-                  )}
-                  <span className="hidden sm:inline">S/R</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onUpdateSettings({ sessionAxisOn: settings.sessionAxisOn === false })}
-                  aria-pressed={settings.sessionAxisOn !== false}
-                  title={
-                    settings.sessionAxisOn !== false
-                      ? isIntradayChart(tf, candles)
-                        ? 'Hide global market sessions on X-axis'
-                        : 'Global market sessions on X-axis (active on intraday timeframes)'
-                      : 'Show global market sessions (Tokyo, London, NY) on X-axis'
-                  }
-                  className={`flex items-center gap-1 h-full px-1.5 rounded-r-[7px] text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    settings.sessionAxisOn !== false
-                      ? 'text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800'
-                      : 'text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {settings.sessionAxisOn !== false ? (
-                    <Globe className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
-                  ) : (
-                    <EyeOff className="w-3 h-3 shrink-0" />
-                  )}
-                  <span className="hidden sm:inline">Sess</span>
-                </button>
-              </div>
-            </div>
-            )}
-
-            {/* Group 5: Calendar Events */}
-            {grpEnabled('calendar') && (
-            <div
-              className="group/grp pointer-events-auto flex flex-col items-start gap-0.5 shrink-0"
-              title="Group: Calendar Events (High-impact macro pins & countdown)"
-            >
-              {renderGrpHead('calendar', 'Calendar')}
-              <div className={shellCls}>
-                <div className="relative h-full shrink-0" ref={macroMenuRef}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMacroMenuOpen((v) => !v);
-                      setChartMenuOpen(false);
-                      setSimMenuOpen(false);
-                    }}
-                    aria-expanded={macroMenuOpen}
-                    title={
-                      nextMacroEvent
-                        ? `Next high-impact release: ${nextMacroEvent.country} ${nextMacroEvent.title} (${formatMacroCountdown(nextMacroEvent.epoch, macroNowMs)})`
-                        : 'High-Impact Macro Event Pins & Calendar Countdown'
-                    }
-                    className={`flex items-center gap-1 h-full px-1.5 rounded-[7px] text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                      settings.macroEventsOn !== false
-                        ? nextMacroEvent && nextMacroEvent.epoch - macroNowMs <= 3600_000
-                          ? 'text-rose-600 dark:text-rose-400 hover:bg-rose-50/60 dark:hover:bg-rose-950/30'
-                          : 'text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800'
-                        : 'text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <CalendarClock
-                      className={`w-3 h-3 shrink-0 ${
-                        settings.macroEventsOn !== false
-                          ? nextMacroEvent && nextMacroEvent.epoch - macroNowMs <= 3600_000
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : 'text-amber-600 dark:text-amber-400'
-                          : 'text-slate-400'
-                      }`}
-                    />
-                    <span className="hidden sm:inline font-mono tabular-nums">
-                      {settings.macroEventsOn === false
-                        ? 'Off'
-                        : nextMacroEvent
-                          ? `${nextMacroEvent.country}·${formatMacroCountdown(nextMacroEvent.epoch, macroNowMs)}`
-                          : 'Macro'}
-                    </span>
-                  </button>
-
-                {macroMenuOpen && (
-                  <div className="absolute right-0 mt-1.5 w-72 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl p-2.5 z-40 space-y-2 text-xs">
-                    <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 dark:border-slate-800">
-                      <div>
-                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                          High-Impact Macro Events
-                        </div>
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                          Hover any diamond pin on chart for full details
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateSettings({ macroEventsOn: settings.macroEventsOn === false })
-                        }
-                        className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                          settings.macroEventsOn !== false
-                            ? 'border-amber-500/40 bg-amber-500 text-white'
-                            : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        {settings.macroEventsOn !== false ? 'Pins On' : 'Pins Off'}
-                      </button>
-                    </div>
-
-                    {upcomingMacroEvents.length > 0 ? (
-                      <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
-                        {upcomingMacroEvents.map((ev, idx) => {
-                          const urgent = ev.epoch - macroNowMs <= 3600_000;
-                          const stats = [
-                            ev.forecast ? `Fcst ${ev.forecast}` : '',
-                            ev.previous ? `Prev ${ev.previous}` : '',
-                          ]
-                            .filter(Boolean)
-                            .join(' · ');
-                          const timeStr = new Date(ev.epoch).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          });
-                          return (
-                            <div
-                              key={`${ev.epoch}-${ev.country}-${idx}`}
-                              className="rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-2 py-1.5 space-y-0.5"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
-                                  <span className="font-mono text-[10px] text-amber-600 dark:text-amber-400 mr-1.5">
-                                    {ev.country}
-                                  </span>
-                                  {ev.title}
-                                </span>
-                                <span
-                                  className={`font-mono text-[10px] font-bold shrink-0 tabular-nums ${
-                                    urgent
-                                      ? 'text-rose-600 dark:text-rose-400'
-                                      : 'text-amber-600 dark:text-amber-400'
-                                  }`}
-                                >
-                                  {formatMacroCountdown(ev.epoch, macroNowMs)}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                                <span>{timeStr}</span>
-                                {stats && <span className="truncate">{stats}</span>}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className="py-3 text-center text-[11px] text-slate-500 dark:text-slate-400">
-                        No upcoming high-impact releases matched this week.
-                      </div>
-                    )}
-                  </div>
-                )}
-                </div>
-              </div>
-            </div>
-            )}
-
-            {/* Group 6: Simulation */}
-            {grpEnabled('sim') && candles.length > 0 && onSimulateFromChart && (
-            <div
-              className="group/grp pointer-events-auto flex flex-col items-start gap-0.5 shrink-0"
-              title="Group: Simulation (Send price levels to Trade Simulator or set alert)"
-            >
-              {renderGrpHead('sim', 'Simulation')}
-              <div className={shellCls}>
-                <div className="relative h-full shrink-0" ref={simMenuRef}>
+              <div
+                ref={controlsBarRef}
+                className="absolute top-2 right-2 z-20 flex items-end justify-end pointer-events-auto"
+              >
+                <div className="relative" ref={chartMenuRef}>
                   <button
                     type="button"
                     onClick={() => {
@@ -5398,613 +5563,102 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                           : NaN;
                       const bestPrice =
                         Number.isFinite(coordP) && coordP > 0 ? coordP : activeBar?.c || lastClose;
-                      setSimSnapPrice(bestPrice > 0 ? Number(bestPrice.toFixed(bestPrice >= 100 ? 2 : 4)) : null);
-                      setSimMenuOpen((v) => !v);
-                      setChartMenuOpen(false);
-                      setMacroMenuOpen(false);
+                      setSimSnapPrice(
+                        bestPrice > 0 ? Number(bestPrice.toFixed(bestPrice >= 100 ? 2 : 4)) : null
+                      );
+                      setChartMenuOpen((v) => !v);
                     }}
-                    title="Send chart levels to Trade Simulator or set live alert"
-                    className="flex items-center gap-1 h-full px-2 rounded-[7px] text-slate-700 dark:text-slate-200 text-[11px] font-medium hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+                    aria-expanded={chartMenuOpen}
+                    title="Chart Tools (Analysis, Indicators, Timeframe, Overlays, Drawings, Replay & Simulator)"
+                    aria-label="Chart Tools"
+                    className={`relative overflow-hidden inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm shadow-md text-[11px] font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap ${
+                      chartMenuOpen || activeCount > 0 || autoHide2s
+                        ? 'text-blue-600 dark:text-blue-400'
+                        : 'text-slate-700 dark:text-slate-200'
+                    }`}
                   >
-                    <Play className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <span className="hidden sm:inline">Sim</span>
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span className="font-mono text-[10px] px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase">
+                      {tf}
+                    </span>
+                    <span>Tools</span>
+                    {activeCount > 0 && (
+                      <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">
+                        ({activeCount})
+                      </span>
+                    )}
+                    <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
+                    {autoHide2s && !chartMenuOpen && !toolbarMenuOpen && (
+                      <span
+                        key={countdownTick}
+                        className="td-countdown-bar absolute bottom-0 left-0 right-0 h-[2px] bg-blue-500/80 pointer-events-none"
+                      />
+                    )}
                   </button>
 
-                  {simMenuOpen && (
-                    <div className="absolute right-0 mt-1.5 w-60 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl p-2 z-40 space-y-1 text-xs">
-                      <div className="px-2 py-1 flex items-center justify-between text-[11px] font-mono text-slate-500 border-b border-slate-100 dark:border-slate-800">
-                        <span>{sym}</span>
-                        <span className="font-bold text-slate-800 dark:text-slate-100">
-                          {simSnapPrice ?? candles[candles.length - 1]?.c}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const p = simSnapPrice ?? candles[candles.length - 1]?.c;
-                          onSimulateFromChart({ sym, src, entryPrice: p, mode: 'replace' });
-                          setSimMenuOpen(false);
-                        }}
-                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium cursor-pointer"
-                      >
-                        Simulate @ Entry ({simSnapPrice ?? candles[candles.length - 1]?.c})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const liveC = candles[candles.length - 1]?.c;
-                          const p = simSnapPrice ?? liveC;
-                          onSimulateFromChart({
-                            sym,
-                            src,
-                            side: p <= liveC ? 'LONG' : 'SHORT',
-                            stopLoss: p,
-                            mode: 'levels',
-                          });
-                          setSimMenuOpen(false);
-                        }}
-                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-600 dark:text-rose-400 font-medium cursor-pointer"
-                      >
-                        Send Level as Stop Loss
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const liveC = candles[candles.length - 1]?.c;
-                          const p = simSnapPrice ?? liveC;
-                          onSimulateFromChart({
-                            sym,
-                            src,
-                            side: p >= liveC ? 'LONG' : 'SHORT',
-                            takeProfit: p,
-                            mode: 'levels',
-                          });
-                          setSimMenuOpen(false);
-                        }}
-                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400 font-medium cursor-pointer"
-                      >
-                        Send Level as Take Profit
-                      </button>
-                      <div className="border-t border-slate-100 dark:border-slate-800 pt-1">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const liveC = candles[candles.length - 1]?.c ?? 0;
-                            const target = simSnapPrice ?? liveC;
-                            if (!target || target <= 0) return;
-                            const dir = target >= liveC ? 'ABOVE' : 'BELOW';
-                            await addSimAlert({
-                              symbol: sym,
-                              source: src,
-                              targetPrice: target,
-                              direction: dir,
-                              label: `Chart (${tf})`,
-                              sound: true,
-                            });
-                            setSimMenuOpen(false);
-                            onToast(`Alert set: ${sym} ${dir === 'ABOVE' ? '≥' : '≤'} ${target}`);
-                          }}
-                          className="w-full flex items-center gap-1.5 text-left px-2.5 py-1.5 rounded-lg hover:bg-amber-50 dark:hover:bg-amber-950/30 text-amber-600 dark:text-amber-400 font-medium cursor-pointer"
-                        >
-                          <Bell className="w-3.5 h-3.5" />
-                          <span>Set Price Alert ({simSnapPrice ?? candles[candles.length - 1]?.c})</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-            )}
-
-            {/* Group 7: Master Tools Menu (Bar Controls, Group Toggles, Drawings, Patterns, Sessions, Replay & Compare) */}
-            <div
-              className="pointer-events-auto flex flex-col items-start gap-0.5 shrink-0"
-              title="Tools: Control Bar Groups, Auto-Hide, Drawings, Patterns, Replay & Compare"
-            >
-              {showGrpNames && <span className={grpLabelCls}>Tools</span>}
-              <div className={shellCls}>
-              <div className="relative h-full shrink-0" ref={chartMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setChartMenuOpen((v) => !v);
-                    setSimMenuOpen(false);
-                    setMacroMenuOpen(false);
-                  }}
-                  aria-expanded={chartMenuOpen}
-                  title="Chart Tools & Control Groups (Show/Hide Groups, 2s Auto-Hide, Drawings, Patterns, Replay, Compare)"
-                  aria-label="Chart Tools"
-                  className={`relative overflow-hidden flex items-center gap-1 h-full px-1.5 rounded-[7px] text-[11px] font-medium hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap ${
-                    activeToolsCount > 0 || chartMenuOpen || autoHide2s || hiddenGrpCount > 0
-                      ? 'text-blue-600 dark:text-blue-400'
-                      : 'text-slate-700 dark:text-slate-200'
-                  }`}
-                >
-                  <SlidersHorizontal className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
-                  <span>
-                    Tools{activeToolsCount > 0 ? ` (${activeToolsCount})` : ''}
-                  </span>
-                  <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
-                  {autoHide2s && !anyMenuOpenNow && (
-                    <span
-                      key={countdownTick}
-                      className="td-countdown-bar absolute bottom-0 left-0 right-0 h-[2px] bg-blue-500/80 pointer-events-none"
-                    />
-                  )}
-                </button>
-
-              {chartMenuOpen && (
-              <div className="absolute right-0 mt-1.5 w-72 max-h-[78vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl p-2.5 z-40 space-y-2 text-xs">
-                {/* Bar Controls & Group Visibility (Unified inside Tools) */}
-                <div className="space-y-1.5 pb-2 border-b border-slate-100 dark:border-slate-800">
-                  <div className="flex items-center justify-between gap-2 px-1">
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      Control Groups
-                    </span>
-                    <div className="flex items-center gap-1.5 text-[10px] font-medium shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateSettings({ controlGroups: { ...DEFAULT_CONTROL_GROUPS } })
-                        }
-                        className="text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                      >
-                        All
-                      </button>
-                      <span className="text-slate-300 dark:text-slate-700">·</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateSettings({
-                            controlGroups: {
-                              chart: true,
-                              layout: false,
-                              zoom: false,
-                              levels: true,
-                              calendar: false,
-                              sim: true,
-                              options: true,
-                            },
-                          })
-                        }
-                        className="text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
-                      >
-                        Trading
-                      </button>
-                      <span className="text-slate-300 dark:text-slate-700">·</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateSettings({
-                            controlGroups: {
-                              chart: true,
-                              layout: false,
-                              zoom: true,
-                              levels: false,
-                              calendar: false,
-                              sim: false,
-                              options: true,
-                            },
-                          })
-                        }
-                        className="text-slate-500 dark:text-slate-400 hover:underline cursor-pointer"
-                      >
-                        Minimal
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-1 px-1">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateSettings({
-                          hoverRevealControls: !hoverReveal,
-                          ...(hoverReveal ? {} : { autoHideControls2s: false }),
-                        })
-                      }
-                      aria-pressed={hoverReveal}
-                      title="Hide bar unless hovering top-right edge"
-                      className={`flex items-center justify-center gap-1 px-1.5 py-1 rounded-lg border text-[10.5px] font-medium cursor-pointer transition-colors ${
-                        hoverReveal
-                          ? 'border-blue-500 bg-blue-600 text-white'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <Eye className="w-3 h-3 shrink-0" />
-                      <span>Hover</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateSettings({
-                          autoHideControls2s: !autoHide2s,
-                          ...(autoHide2s ? {} : { hoverRevealControls: false }),
-                        })
-                      }
-                      aria-pressed={autoHide2s}
-                      title="Auto-hide bar after 2s without click"
-                      className={`flex items-center justify-center gap-1 px-1.5 py-1 rounded-lg border text-[10.5px] font-medium cursor-pointer transition-colors ${
-                        autoHide2s
-                          ? 'border-blue-500 bg-blue-600 text-white'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <Timer className="w-3 h-3 shrink-0" />
-                      <span>2s</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setChartMenuOpen(false);
-                        onHideControls?.();
+                  {chartMenuOpen && (
+                    <ChartToolsMenu
+                      sym={sym}
+                      src={src}
+                      tf={tf}
+                      theme={theme}
+                      candles={candles}
+                      sessions={sessions}
+                      settings={settings}
+                      onChangeTf={onChangeTf}
+                      onUpdateSettings={onUpdateSettings}
+                      onUpdateSessions={onUpdateSessions}
+                      onClose={() => setChartMenuOpen(false)}
+                      onHideControls={onHideControls}
+                      onFitAll={fitAllView}
+                      onResetView={resetChartView}
+                      onExportPng={exportChartPng}
+                      onToggleFullscreen={toggleChartFullscreen}
+                      isFullscreen={isChartFullscreen}
+                      autoScrollPaused={autoScrollPaused}
+                      onJumpToLatest={() => {
+                        resumeAutoScroll();
+                        const n = candles.length || 120;
+                        lwRef.current.view.off = 0;
+                        lwRef.current.view.count = Math.min(lwRef.current.view.count || 120, n);
+                        applyView();
                       }}
-                      title="Hide control bar (press H to toggle)"
-                      className="flex items-center justify-center gap-1 px-1.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[10.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
-                    >
-                      <EyeOff className="w-3 h-3 shrink-0" />
-                      <span>Hide</span>
-                    </button>
-                  </div>
-
-                  <div className="space-y-0.5 pt-0.5">
-                    {toggleableGroups.map((grp, idx) => {
-                      const enabled = grpEnabled(grp.id);
-                      return (
-                        <label
-                          key={grp.id}
-                          className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/80 cursor-pointer"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-[11px] font-medium text-slate-800 dark:text-slate-100 truncate">
-                              {idx + 1}. {grp.name}
-                            </div>
-                            <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                              {grp.summary}
-                            </div>
-                          </div>
-                          <input
-                            type="checkbox"
-                            checked={enabled}
-                            onChange={(e) =>
-                              onUpdateSettings({
-                                controlGroups: {
-                                  ...DEFAULT_CONTROL_GROUPS,
-                                  ...settings.controlGroups,
-                                  [grp.id]: e.target.checked,
-                                },
-                              })
-                            }
-                            className="rounded border-slate-300 dark:border-slate-700 text-blue-600 shrink-0"
-                          />
-                        </label>
-                      );
-                    })}
-                    <label className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/80 cursor-pointer text-[11px] text-slate-700 dark:text-slate-200">
-                      <span>Show group names</span>
-                      <input
-                        type="checkbox"
-                        checked={showGrpNames}
-                        onChange={(e) => onUpdateSettings({ showGroupNames: e.target.checked })}
-                        className="rounded border-slate-300 dark:border-slate-700 text-blue-600 shrink-0"
-                      />
-                    </label>
-                    <label className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/80 cursor-pointer text-[11px] text-slate-700 dark:text-slate-200">
-                      <span>Quick timeframe chips (5m–1d)</span>
-                      <input
-                        type="checkbox"
-                        checked={settings.quickTfBar !== false}
-                        onChange={(e) => onUpdateSettings({ quickTfBar: e.target.checked })}
-                        className="rounded border-slate-300 dark:border-slate-700 text-blue-600 shrink-0"
-                      />
-                    </label>
-                    <label className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/80 cursor-pointer text-[11px] text-slate-700 dark:text-slate-200">
-                      <span>Bottom volume underlay (10%)</span>
-                      <input
-                        type="checkbox"
-                        checked={settings.volumeUnderlayOn !== false}
-                        onChange={(e) => onUpdateSettings({ volumeUnderlayOn: e.target.checked })}
-                        className="rounded border-slate-300 dark:border-slate-700 text-blue-600 shrink-0"
-                      />
-                    </label>
-                  </div>
-                </div>
-
-                {autoScrollPaused && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resumeAutoScroll();
-                      const n = candles.length || 120;
-                      lwRef.current.view.off = 0;
-                      lwRef.current.view.count = Math.min(lwRef.current.view.count || 120, n);
-                      applyView();
-                      setChartMenuOpen(false);
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium cursor-pointer"
-                  >
-                    Jump to latest bar
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowDrawings((v) => !v);
-                  }}
-                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer font-medium"
-                >
-                  <span>{showDrawings ? 'Hide Drawings' : 'Show Drawings'}</span>
-                  <span className="font-mono text-[10px] text-slate-400">{currentDrawings.length}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDrawPanelOpen((v) => !v);
-                    setChartMenuOpen(false);
-                  }}
-                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer font-medium"
-                >
-                  <span>{drawPanelOpen ? 'Hide Drawing Dock' : 'Open Drawing Dock'}</span>
-                  <PenTool className="w-3.5 h-3.5 text-slate-400" />
-                </button>
-
-                <div className="border-t border-slate-100 dark:border-slate-800 pt-2 space-y-1">
-                  <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    Candle Patterns
-                  </div>
-                  <label className="flex items-center justify-between px-2.5 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer text-slate-700 dark:text-slate-200">
-                    <span>Enable Patterns</span>
-                    <input
-                      type="checkbox"
-                      checked={settings.chartPatternsOn}
-                      onChange={(e) => onUpdateSettings({ chartPatternsOn: e.target.checked })}
-                      className="rounded border-slate-300 dark:border-slate-700 text-blue-600"
+                      onOpenClusterModal={() => setIsClusterModalOpen(true)}
+                      upcomingMacroEvents={upcomingMacroEvents}
+                      macroNowMs={macroNowMs}
+                      simSnapPrice={simSnapPrice}
+                      onSimulateFromChart={onSimulateFromChart}
+                      onSetPriceAlert={async (targetPrice) => {
+                        const liveC = candles[candles.length - 1]?.c ?? 0;
+                        if (!targetPrice || targetPrice <= 0) return;
+                        const dir = targetPrice >= liveC ? 'ABOVE' : 'BELOW';
+                        await addSimAlert({
+                          symbol: sym,
+                          source: src,
+                          targetPrice,
+                          direction: dir,
+                          label: `Chart (${tf})`,
+                          sound: true,
+                        });
+                        onToast(`Alert set: ${sym} ${dir === 'ABOVE' ? '≥' : '≤'} ${targetPrice}`);
+                      }}
+                      showDrawings={showDrawings}
+                      onToggleShowDrawings={() => setShowDrawings((v) => !v)}
+                      drawingsCount={currentDrawings.length}
+                      drawPanelOpen={drawPanelOpen}
+                      onToggleDrawPanel={() => setDrawPanelOpen((v) => !v)}
+                      showTradeLines={showTradeLines}
+                      onToggleTradeLines={setShowTradeLines}
+                      replayCount={replayCount}
+                      onReplayStart={onReplayStart}
+                      onReplayTogglePick={onReplayTogglePick}
+                      onReplayExit={onReplayExit}
+                      compareConfig={compareConfig}
+                      onSetCompareConfig={setCompareConfig}
                     />
-                  </label>
-                  <label className="flex items-center justify-between px-2.5 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer text-slate-700 dark:text-slate-200">
-                    <span>Pattern Labels</span>
-                    <input
-                      type="checkbox"
-                      disabled={!settings.chartPatternsOn}
-                      checked={settings.chartPatternsOn && settings.patternLabelsOn}
-                      onChange={(e) =>
-                        onUpdateSettings({ chartPatternsOn: true, patternLabelsOn: e.target.checked })
-                      }
-                      className="rounded border-slate-300 dark:border-slate-700 text-blue-600"
-                    />
-                  </label>
-                  <label className="flex items-center justify-between px-2.5 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer text-slate-700 dark:text-slate-200">
-                    <span>Trade &amp; Order Lines</span>
-                    <input
-                      type="checkbox"
-                      checked={showTradeLines}
-                      onChange={(e) => setShowTradeLines(e.target.checked)}
-                      className="rounded border-slate-300 dark:border-slate-700 text-blue-600"
-                    />
-                  </label>
-                </div>
-
-                {/* Global Market Sessions X-Axis Overlay */}
-                <div className="border-t border-slate-100 dark:border-slate-800 pt-2 space-y-1">
-                  <div className="flex items-center justify-between px-2.5 py-0.5">
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      X-Axis Market Sessions
-                    </span>
-                    {!isIntradayChart(tf, candles) && (
-                      <span className="text-[9px] font-mono text-slate-400">Intraday only</span>
-                    )}
-                  </div>
-                  <label className="flex items-center justify-between px-2.5 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer text-slate-700 dark:text-slate-200">
-                    <span>Show Sessions on X-Axis</span>
-                    <input
-                      type="checkbox"
-                      checked={settings.sessionAxisOn !== false}
-                      onChange={(e) => onUpdateSettings({ sessionAxisOn: e.target.checked })}
-                      className="rounded border-slate-300 dark:border-slate-700 text-blue-600"
-                    />
-                  </label>
-                  {settings.sessionAxisOn !== false && (
-                    <>
-                      <label className="flex items-center justify-between px-2.5 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer text-slate-700 dark:text-slate-200">
-                        <span>Open / Close Vertical Lines</span>
-                        <input
-                          type="checkbox"
-                          checked={settings.sessionAxisLinesOn !== false}
-                          onChange={(e) =>
-                            onUpdateSettings({ sessionAxisLinesOn: e.target.checked })
-                          }
-                          className="rounded border-slate-300 dark:border-slate-700 text-blue-600"
-                        />
-                      </label>
-                      <div className="px-2.5 pt-1 space-y-1">
-                        {getLiveGlobalSessions().map(({ spec, isOpen }) => {
-                          const markets = settings.sessionAxisMarkets || DEFAULT_SESSION_AXIS_MARKETS;
-                          const checked = markets[spec.id] ?? DEFAULT_SESSION_AXIS_MARKETS[spec.id];
-                          const swatch = theme === 'slate' ? spec.colorDark : spec.colorLight;
-                          return (
-                            <label
-                              key={spec.id}
-                              className="flex items-center justify-between gap-2 py-0.5 cursor-pointer text-[11px] text-slate-700 dark:text-slate-300"
-                            >
-                              <span className="flex items-center gap-1.5 min-w-0">
-                                <span
-                                  className="w-2 h-2 rounded-xs shrink-0"
-                                  style={{ backgroundColor: swatch }}
-                                />
-                                <span className="font-medium truncate">{spec.name}</span>
-                                <span className="font-mono text-[9.5px] text-slate-400 shrink-0 tabular-nums">
-                                  {spec.openText}–{spec.closeText}
-                                </span>
-                              </span>
-                              <span className="flex items-center gap-1.5 shrink-0">
-                                {isOpen && (
-                                  <span className="text-[9px] font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                                    OPEN
-                                  </span>
-                                )}
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={(e) =>
-                                    onUpdateSettings({
-                                      sessionAxisMarkets: {
-                                        ...DEFAULT_SESSION_AXIS_MARKETS,
-                                        ...settings.sessionAxisMarkets,
-                                        [spec.id]: e.target.checked,
-                                      },
-                                    })
-                                  }
-                                  className="rounded border-slate-300 dark:border-slate-700 text-blue-600"
-                                />
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </>
                   )}
-                  <label className="flex items-center justify-between px-2.5 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer text-slate-700 dark:text-slate-200 border-t border-slate-100 dark:border-slate-800 pt-1.5 mt-1">
-                    <span>High-Impact Macro Event Pins</span>
-                    <input
-                      type="checkbox"
-                      checked={settings.macroEventsOn !== false}
-                      onChange={(e) => onUpdateSettings({ macroEventsOn: e.target.checked })}
-                      className="rounded border-slate-300 dark:border-slate-700 text-amber-500"
-                    />
-                  </label>
-                  <label className="flex items-center justify-between px-2.5 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer text-slate-700 dark:text-slate-200">
-                    <span>S/R &amp; Dual Breakout (BO1/BO2)</span>
-                    <input
-                      type="checkbox"
-                      checked={settings.keyLevelsOn !== false}
-                      onChange={(e) => onUpdateSettings({ keyLevelsOn: e.target.checked })}
-                      className="rounded border-slate-300 dark:border-slate-700 text-emerald-600"
-                    />
-                  </label>
-                </div>
-
-                {/* Bar Replay Controls inside Options */}
-                {onReplayStart && (
-                  <div className="border-t border-slate-100 dark:border-slate-800 pt-2 space-y-1.5">
-                    <div className="px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      Zero-Leakage Bar Replay
-                    </div>
-                    <div className="grid grid-cols-2 gap-1 px-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onReplayStart();
-                          setChartMenuOpen(false);
-                        }}
-                        className="px-2 py-1 rounded-lg bg-blue-600 text-white hover:bg-blue-700 font-medium text-[11px] cursor-pointer"
-                      >
-                        {replayCount != null ? 'Reset Replay' : 'Start Replay'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onReplayTogglePick?.(true);
-                          setChartMenuOpen(false);
-                        }}
-                        className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium text-[11px] cursor-pointer"
-                      >
-                        Cut on Chart
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Relative Benchmark Compare Controls */}
-                <div className="border-t border-slate-100 dark:border-slate-800 pt-2 space-y-1.5">
-                  <div className="flex items-center justify-between px-2.5 py-0.5">
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      Compare Overlay
-                    </span>
-                    {compareConfig && (
-                      <button
-                        type="button"
-                        onClick={() => setCompareConfig(null)}
-                        className="text-[10px] text-rose-500 hover:underline cursor-pointer"
-                      >
-                        Clear
-                      </button>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-3 gap-1 px-1">
-                    {(
-                      [
-                        { sym: 'BTCUSDT', label: 'BTC', src: 'bn' as SymbolSource },
-                        { sym: 'ETHUSDT', label: 'ETH', src: 'bn' as SymbolSource },
-                        { sym: '^NSEI', label: 'NIFTY', src: 'yf' as SymbolSource },
-                        { sym: '^GSPC', label: 'S&P', src: 'yf' as SymbolSource },
-                        { sym: '^NDX', label: 'NDX', src: 'yf' as SymbolSource },
-                        { sym: 'GC=F', label: 'GOLD', src: 'yf' as SymbolSource },
-                      ] as const
-                    ).map((preset) => {
-                      const active = compareConfig?.sym === preset.sym;
-                      return (
-                        <button
-                          key={preset.sym}
-                          type="button"
-                          onClick={() => {
-                            setCompareConfig(active ? null : { ...preset });
-                            setChartMenuOpen(false);
-                          }}
-                          className={`px-1.5 py-1 rounded-md text-[10px] font-mono font-medium cursor-pointer border transition-colors ${
-                            active
-                              ? 'border-purple-500 bg-purple-500/15 text-purple-600 dark:text-purple-300'
-                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          {preset.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const raw = compareInput.trim().toUpperCase();
-                      if (!raw) return;
-                      const knownBn = ASSETS.find((a) => a.s === raw || a.l.toUpperCase() === raw);
-                      if (knownBn) {
-                        setCompareConfig({ sym: knownBn.s, label: knownBn.l, src: 'bn' });
-                      } else if (YF_NAMES[`${raw}.NS`]) {
-                        setCompareConfig({ sym: `${raw}.NS`, label: raw, src: 'yf' });
-                      } else if (raw.endsWith('USDT')) {
-                        setCompareConfig({ sym: raw, label: raw.replace(/USDT$/, ''), src: 'bn' });
-                      } else {
-                        setCompareConfig({ sym: raw, label: raw.replace(/^\^/, ''), src: 'yf' });
-                      }
-                      setCompareInput('');
-                      setChartMenuOpen(false);
-                    }}
-                    className="flex items-center gap-1 px-1"
-                  >
-                    <input
-                      type="text"
-                      value={compareInput}
-                      onChange={(e) => setCompareInput(e.target.value)}
-                      placeholder="Ticker (e.g. SOL, AAPL, TCS.NS)"
-                      className="min-w-0 flex-1 px-2 py-1 text-[11px] font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-purple-500"
-                    />
-                    <button
-                      type="submit"
-                      className="px-2 py-1 text-[11px] font-medium rounded-md bg-purple-600 text-white hover:bg-purple-700 cursor-pointer shrink-0"
-                    >
-                      Add
-                    </button>
-                  </form>
                 </div>
               </div>
-              )}
-              </div>
-              </div>
-            </div>
-          </div>
             );
           })()}
 
@@ -6299,6 +5953,19 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
           </div>
         </div>
       ))}
+
+      {isClusterModalOpen && (
+        <CandleClusterModal
+          candle={candles.length ? candles[candles.length - 1] : null}
+          sym={sym}
+          tf={tf}
+          numLevels={settings.candleClusterLevels || 10}
+          onUpdateNumLevels={(lvls) => onUpdateSettings({ candleClusterLevels: lvls })}
+          isOpen={isClusterModalOpen}
+          onClose={() => setIsClusterModalOpen(false)}
+          theme={theme}
+        />
+      )}
     </section>
   );
 }));

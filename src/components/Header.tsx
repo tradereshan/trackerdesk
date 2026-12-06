@@ -601,6 +601,14 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   };
 
   const navGroup = NAV_GROUPS.find((g) => g.id === nav);
+  const resolvedViewValue: ViewId =
+    nav === 'crypto' &&
+    (page === 'cryptoScanners' ||
+      page === 'networkLiqTracker' ||
+      page === 'opportunityFinder' ||
+      page === 'coinAnalysis')
+      ? 'cryptoScanners'
+      : page;
   const placeholder =
     symKind === 'yf'
       ? 'Search stock, index, forex…'
@@ -945,10 +953,10 @@ export const Header: React.FC<HeaderProps> = React.memo(({
 
         {navGroup && navGroup.views.length > 1 && (
           <select
-            value={page}
+            value={resolvedViewValue}
             onChange={(e) => onSelectView?.(e.target.value as ViewId)}
             aria-label="Section view mode"
-            className="lg:hidden h-7 max-w-[92px] sm:max-w-[148px] truncate px-1.5 sm:px-2 text-[11px] font-semibold rounded-lg border border-[var(--line)] bg-[var(--card-subtle)] text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500 cursor-pointer"
+            className="h-7 max-w-[100px] sm:max-w-[168px] lg:max-w-[190px] truncate px-1.5 sm:px-2 text-[11px] font-semibold rounded-lg border border-[var(--line)] bg-[var(--card-subtle)] text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500 cursor-pointer"
           >
             {navGroup.views.map((vid) => (
               <option key={vid} value={vid}>
