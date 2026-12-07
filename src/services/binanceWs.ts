@@ -47,13 +47,23 @@ let futReconTimer: ReturnType<typeof setTimeout> | null = null;
 let spotAttempts = 0;
 let futAttempts = 0;
 let batchFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingHiddenNotify = false;
 let running = false;
 
 function scheduleMiniTickerNotify() {
+  if (typeof document !== 'undefined' && document.hidden) {
+    pendingHiddenNotify = true;
+    return;
+  }
   if (batchFlushTimer !== null) return;
   batchFlushTimer = setTimeout(() => {
     batchFlushTimer = null;
     if (!listeners.size) return;
+    if (typeof document !== 'undefined' && document.hidden) {
+      pendingHiddenNotify = true;
+      return;
+    }
+    pendingHiddenNotify = false;
     for (const cb of listeners) {
       try {
         cb(snapshotView);
@@ -61,8 +71,15 @@ function scheduleMiniTickerNotify() {
         // isolate subscriber failures
       }
     }
-  }, 180);
+  }, 220);
 }
+
+const onHubVisibilityChange = () => {
+  if (typeof document !== 'undefined' && !document.hidden && pendingHiddenNotify && running && listeners.size > 0) {
+    pendingHiddenNotify = false;
+    scheduleMiniTickerNotify();
+  }
+};
 
 function handleMiniTickerPayload(market: 'spot' | 'fut', raw: string) {
   let parsed: unknown;
@@ -170,12 +187,19 @@ function scheduleMiniTickerReconnect(market: 'spot' | 'fut') {
 function startMiniTickerHub() {
   if (running) return;
   running = true;
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onHubVisibilityChange);
+  }
   openMiniTickerSocket('spot');
   openMiniTickerSocket('fut');
 }
 
 function stopMiniTickerHub() {
   running = false;
+  pendingHiddenNotify = false;
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onHubVisibilityChange);
+  }
   if (batchFlushTimer) {
     clearTimeout(batchFlushTimer);
     batchFlushTimer = null;
@@ -303,6 +327,7 @@ export function subscribeFastBinanceCandles(
   const flush = () => {
     flushTimer = null;
     if (!alive) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     if (!pendingKline && pendingTradePrice == null) return;
     const delta: FastCandleStreamDelta = {
       kline: pendingKline,
@@ -318,6 +343,7 @@ export function subscribeFastBinanceCandles(
 
   const scheduleFlush = (immediate = false) => {
     if (!alive) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     if (immediate) {
       if (flushTimer) {
         clearTimeout(flushTimer);
@@ -330,6 +356,15 @@ export function subscribeFastBinanceCandles(
     const wait = Math.max(0, throttleMs - (Date.now() - lastFlushedAt));
     flushTimer = setTimeout(flush, wait);
   };
+
+  const onFastVisibilityChange = () => {
+    if (typeof document !== 'undefined' && !document.hidden && alive && (pendingKline || pendingTradePrice != null)) {
+      scheduleFlush(true);
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onFastVisibilityChange);
+  }
 
   const clearWatchdog = () => {
     if (watchdogTimer) {
@@ -528,6 +563,9 @@ export function subscribeFastBinanceCandles(
 
   return () => {
     alive = false;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onFastVisibilityChange);
+    }
     clearWatchdog();
     if (flushTimer) clearTimeout(flushTimer);
     if (reconTimer) clearTimeout(reconTimer);

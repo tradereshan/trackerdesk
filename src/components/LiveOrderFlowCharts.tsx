@@ -3,6 +3,7 @@ import { Activity, ArrowDownRight, ArrowUpRight, BarChart2, Layers, Waves } from
 import { SymbolSource } from '../types';
 import { MK, binanceRest } from '../services/marketApi';
 import { istStamp, readStorageJson, tickFmt, usdCompact, writeStorageJson } from '../utils/format';
+import { cachedFetchJson } from '../utils/networkCache';
 
 interface DepthPoint {
   t: number;
@@ -452,13 +453,17 @@ export const LiveOrderFlowCharts: React.FC<LiveOrderFlowChartsProps> = ({
     };
 
     // Supplement selected symbol rolling whale history with multi-exchange whales matching this base coin
-    const fetchSymbolCrossExchangeWhales = async () => {
+    const fetchSymbolCrossExchangeWhales = async (force = false) => {
+      if (!force && typeof document !== 'undefined' && document.hidden) return;
       try {
-        const r = await fetch(`/api/crypto-whales?minUsd=10000&pair=${encodeURIComponent(baseAsset)}`);
-        if (!r.ok) return;
-        const j = await r.json();
+        const j = await cachedFetchJson<{
+          whales?: { ex: string; pair: string; id: string | number; t: number; p: number; q: number; buy: boolean }[];
+        }>(`/api/crypto-whales?minUsd=10000&pair=${encodeURIComponent(baseAsset)}`, {
+          ttlMs: 12_000,
+          force,
+        });
         if (!alive || !Array.isArray(j.whales)) return;
-        const matched = (j.whales as { ex: string; pair: string; id: string | number; t: number; p: number; q: number; buy: boolean }[])
+        const matched = j.whales
           .filter((w) => String(w.pair).toUpperCase() === baseAsset)
           .map((w) => ({
             id: `xw-${w.ex}-${w.id}`,
@@ -479,12 +484,22 @@ export const LiveOrderFlowCharts: React.FC<LiveOrderFlowChartsProps> = ({
     };
 
     bootstrap();
-    fetchSymbolCrossExchangeWhales();
-    flushTimer = setInterval(flushTradesState, 350);
-    multiWhaleTimer = setInterval(fetchSymbolCrossExchangeWhales, 15000);
+    fetchSymbolCrossExchangeWhales(true);
+    flushTimer = setInterval(() => {
+      if (!document.hidden) flushTradesState();
+    }, 350);
+    multiWhaleTimer = setInterval(() => fetchSymbolCrossExchangeWhales(false), 15000);
+    const onVis = () => {
+      if (!document.hidden) {
+        flushTradesState();
+        void fetchSymbolCrossExchangeWhales(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
 
     return () => {
       alive = false;
+      document.removeEventListener('visibilitychange', onVis);
       if (reconTimer) clearTimeout(reconTimer);
       if (flushTimer) clearInterval(flushTimer);
       if (multiWhaleTimer) clearInterval(multiWhaleTimer);

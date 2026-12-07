@@ -1,7 +1,8 @@
-import React, { useEffect } from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Clock, X } from 'lucide-react';
 import { NavGroupId, ViewId } from '../types';
 import { NAV_GROUPS, VIEW_LABELS } from '../services/symbols';
+import { getLiveGlobalSessions } from '../utils/marketSessions';
 import { NAV_GROUP_ICONS } from './WorkspaceSidebar';
 
 interface NavigationDrawerProps {
@@ -19,6 +20,17 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = React.memo(({
   onClose,
   onSelect,
 }) => {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!open) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => {
+      if (!document.hidden) setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -29,6 +41,24 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = React.memo(({
   }, [open, onClose]);
 
   if (!open) return null;
+
+  const istTimeStr = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+  })
+    .format(nowMs)
+    .toUpperCase();
+  const istDateStr = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+  }).format(nowMs);
+  const sessions = getLiveGlobalSessions(nowMs);
+  const nseSession = sessions.find((s) => s.spec.id === 'india');
 
   return (
     <div className="fixed inset-0 z-50 flex">
@@ -126,6 +156,43 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = React.memo(({
               </div>
             );
           })}
+        </div>
+
+        {/* Footer: Current Indian Time (IST) + Sessions */}
+        <div className="p-3 border-t border-[var(--line)] bg-slate-50/70 dark:bg-slate-900/50 space-y-2 shrink-0">
+          <div className="flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+              <Clock className="w-3.5 h-3.5" />
+              India Time (IST)
+            </span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${
+                nseSession?.isOpen
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-slate-200/80 dark:bg-slate-800 text-slate-500'
+              }`}
+            >
+              NSE {nseSession?.isOpen ? 'OPEN' : 'OFF'}
+            </span>
+          </div>
+          <div className="flex items-baseline justify-between font-mono">
+            <span className="text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
+              {istTimeStr}
+            </span>
+            <span className="text-[10.5px] text-slate-500">{istDateStr} · UTC+5:30</span>
+          </div>
+          <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+            {sessions
+              .filter((s) => s.spec.id !== 'sydney')
+              .map(({ spec, isOpen }) => (
+                <span key={spec.id}>
+                  {spec.shortLabel}{' '}
+                  <strong className={isOpen ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}>
+                    {isOpen ? 'OPEN' : 'OFF'}
+                  </strong>
+                </span>
+              ))}
+          </div>
         </div>
       </nav>
     </div>

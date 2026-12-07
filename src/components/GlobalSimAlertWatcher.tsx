@@ -158,8 +158,11 @@ export const GlobalSimAlertWatcher: React.FC<GlobalSimAlertWatcherProps> = ({
   useEffect(() => {
     if (!activeIndicatorAlerts.length) return;
     let cancelled = false;
+    let lastCheckedAt = 0;
 
-    const runCheck = async () => {
+    const runCheck = async (force = false) => {
+      if (cancelled || (!force && typeof document !== 'undefined' && document.hidden)) return;
+      lastCheckedAt = Date.now();
       const grouped = new Map<string, { sym: string; src: 'bn' | 'yf' | 'nse'; tf: string; list: SimPriceAlert[] }>();
       for (const al of activeIndicatorAlerts) {
         if (firingRef.current.has(al.id)) continue;
@@ -178,36 +181,45 @@ export const GlobalSimAlertWatcher: React.FC<GlobalSimAlertWatcherProps> = ({
         }
       }
 
-      for (const entry of grouped.values()) {
-        if (cancelled) return;
-        try {
-          const marketParam = entry.src === 'bn' ? 'auto' : entry.src;
-          const candles = await loadKlines(entry.sym, entry.tf, 120, marketParam);
-          if (cancelled || !candles.length) continue;
-          for (const al of entry.list) {
-            if (firingRef.current.has(al.id)) continue;
-            const res = evaluateTechnicalRule(al, candles);
-            if (!res.triggered) continue;
-            firingRef.current.add(al.id);
-            if (al.sound) playPriceAlertChime();
-            onToast(
-              `Indicator Alert: ${al.symbol} (${entry.tf}) · ${res.detail}${al.label ? ` · ${al.label}` : ''}`
-            );
-            triggerSimAlert(al.id)
-              .catch(() => undefined)
-              .finally(() => firingRef.current.delete(al.id));
+      await Promise.allSettled(
+        Array.from(grouped.values()).map(async (entry) => {
+          if (cancelled) return;
+          try {
+            const marketParam = entry.src === 'bn' ? 'auto' : entry.src;
+            const candles = await loadKlines(entry.sym, entry.tf, 120, marketParam);
+            if (cancelled || !candles.length) return;
+            for (const al of entry.list) {
+              if (firingRef.current.has(al.id)) continue;
+              const res = evaluateTechnicalRule(al, candles);
+              if (!res.triggered) continue;
+              firingRef.current.add(al.id);
+              if (al.sound) playPriceAlertChime();
+              onToast(
+                `Indicator Alert: ${al.symbol} (${entry.tf}) · ${res.detail}${al.label ? ` · ${al.label}` : ''}`
+              );
+              triggerSimAlert(al.id)
+                .catch(() => undefined)
+                .finally(() => firingRef.current.delete(al.id));
+            }
+          } catch {
+            // ignore transient network errors during background poll
           }
-        } catch {
-          // ignore transient network errors during background poll
-        }
-      }
+        })
+      );
     };
 
-    runCheck();
-    const id = window.setInterval(runCheck, 30000);
+    runCheck(true);
+    const id = window.setInterval(() => runCheck(false), 30000);
+    const onVis = () => {
+      if (!document.hidden && Date.now() - lastCheckedAt >= 28000) {
+        void runCheck(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
     return () => {
       cancelled = true;
       window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVis);
     };
   }, [activeIndicatorAlerts, triggerSimAlert, onToast]);
 

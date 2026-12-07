@@ -24,6 +24,8 @@ import {
   getTickerMarketStatus,
 } from '../services/tradingViewTicker';
 import { AnimatedPrice } from './AnimatedPrice';
+import { evaluateIndiaPerspective } from '../utils/indiaMacroLens';
+import { readStorageString, writeStorageString } from '../utils/format';
 
 export interface SnapshotState {
   rows: FastInfoRow[];
@@ -45,6 +47,7 @@ interface LiveTickerProps {
   onSnapshot: (snap: SnapshotState) => void;
   onSelectSymbol?: (sym: string, src: SymbolSource) => void;
   onBreakoutAlert?: (msg: string) => void;
+  onOpenMacroRelations?: () => void;
 }
 
 type RefreshInterval = 60 | 120 | 300 | 600; // 1m, 2m, 5m, 10m
@@ -130,6 +133,7 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
   onSnapshot,
   onSelectSymbol,
   onBreakoutAlert,
+  onOpenMacroRelations,
 }) => {
   const [tickerMap, setTickerMap] = useState<Record<string, TvTickerData>>({});
   const [loading, setLoading] = useState(true);
@@ -140,6 +144,17 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
   const [selectedBreakdownCat, setSelectedBreakdownCat] = useState<TickerCategory | 'all'>('all');
   const [statusMsg, setStatusMsg] = useState('TradingView Live');
   const [clockMin, setClockMin] = useState(() => Math.floor(Date.now() / 60000));
+  const [indiaLens, setIndiaLens] = useState<boolean>(
+    () => readStorageString('cd-india-lens-v1', '1') !== '0'
+  );
+
+  const toggleIndiaLens = useCallback(() => {
+    setIndiaLens((prev) => {
+      const next = !prev;
+      writeStorageString('cd-india-lens-v1', next ? '1' : '0');
+      return next;
+    });
+  }, []);
 
   const onSnapshotRef = useRef(onSnapshot);
   onSnapshotRef.current = onSnapshot;
@@ -368,7 +383,49 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
     return map;
   }, [clockMin]);
 
-  // Market Breadth & Sentiment Breakdown summary stats
+  // Live India & Dollar inter-market macro pulse for moving strip & drawer
+  const indiaMacroPulse = useMemo(() => {
+    const usdInr = tickerMap['FX_IDC:USDINR'];
+    const dxy = tickerMap['TVC:DXY'];
+    const gold = tickerMap['COMEX:GC1!'];
+    const btc = tickerMap['CRYPTO:BTCUSD'];
+    const crude = tickerMap['NYMEX:CL1!'];
+
+    const inrStrengthPct = usdInr && usdInr.price > 0 ? -usdInr.chgPct : null;
+    const dxyPct = dxy && dxy.price > 0 ? dxy.chgPct : null;
+    const goldPct = gold && gold.price > 0 ? gold.chgPct : null;
+    const btcPct = btc && btc.price > 0 ? btc.chgPct : null;
+    const crudePct = crude && crude.price > 0 ? crude.chgPct : null;
+
+    let dxyVerdict = 'USD Neutral';
+    let dxyTone: 'pos' | 'neg' | 'neu' = 'neu';
+    if (dxyPct != null) {
+      if (dxyPct <= -0.05) {
+        dxyVerdict = 'USD Weak → Gold/Crypto Tailwind ▲';
+        dxyTone = 'pos';
+      } else if (dxyPct >= 0.05) {
+        dxyVerdict = 'USD Strong → Gold/Crypto Headwind ▼';
+        dxyTone = 'neg';
+      }
+    }
+
+    return {
+      usdInr,
+      dxy,
+      gold,
+      btc,
+      crude,
+      inrStrengthPct,
+      dxyPct,
+      goldPct,
+      btcPct,
+      crudePct,
+      dxyVerdict,
+      dxyTone,
+    };
+  }, [tickerMap]);
+
+  // Market Breadth & Sentiment Breakdown summary stats (adjusted when India Lens is active)
   const breakdownStats = useMemo(() => {
     const seen = new Set<string>();
     const all = Object.values(tickerMap).filter((x) => {
@@ -385,8 +442,9 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
     let breakdowns = 0;
 
     all.forEach((x) => {
-      if (x.chgPct > 0.05) up++;
-      else if (x.chgPct < -0.05) down++;
+      const ev = evaluateIndiaPerspective(x.chartSym || x.code, x.chgPct, indiaLens);
+      if (ev.effectivePct > 0.05) up++;
+      else if (ev.effectivePct < -0.05) down++;
       else flat++;
 
       if (x.status === 'BO_UP') breakouts++;
@@ -409,27 +467,38 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
       boItems,
       bdItems,
     };
-  }, [tickerMap]);
+  }, [tickerMap, indiaLens]);
 
   // Render a single ticker button
   const renderTickerButton = (item: TvTickerData, copyKey: string, catKey: string, itemIdx: number) => {
-    const isUp = item.chgPct > 0;
-    const isDown = item.chgPct < 0;
+    const persp = evaluateIndiaPerspective(item.chartSym || item.code, item.chgPct, indiaLens);
+    const isPositive = persp.sentiment === 'positive';
+    const isNegative = persp.sentiment === 'negative';
     const isBoHighlight = item.status === 'BO_UP' || item.status === 'BO_DN';
     const mktStatus = marketStatusByTicker[item.tvTicker];
     const isClosed = Boolean(mktStatus && !mktStatus.isOpen);
 
     const colorCls = isClosed
-      ? isUp
+      ? isPositive
         ? 'text-emerald-700'
-        : isDown
+        : isNegative
           ? 'text-rose-700'
           : 'text-slate-600'
-      : isUp
+      : isPositive
         ? 'text-emerald-600 dark:text-emerald-400'
-        : isDown
+        : isNegative
           ? 'text-rose-600 dark:text-rose-400'
           : 'text-slate-500 dark:text-slate-400';
+
+    const displayPct = persp.isInvertedForIndia ? persp.effectivePct : item.chgPct;
+    const dirArrow =
+      persp.isInvertedForIndia && item.price > 0
+        ? isPositive
+          ? '▲'
+          : isNegative
+            ? '▼'
+            : ''
+        : '';
 
     return (
       <button
@@ -440,7 +509,9 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
           isClosed
             ? `Market Closed${mktStatus?.hoursText ? ` · Opens in ${mktStatus.hoursText}h` : ''}`
             : 'Market Open'
-        } · Price: ${fmtTickerPrice(item.price)} · 1D: ${item.chgPct >= 0 ? '+' : ''}${item.chgPct.toFixed(2)}% ${item.statusDetail ? `· ${item.statusDetail}` : ''} (Click to open chart)`}
+        } · Price: ${fmtTickerPrice(item.price)} · Raw 1D: ${item.chgPct >= 0 ? '+' : ''}${item.chgPct.toFixed(2)}%${
+          persp.isInvertedForIndia ? ` · ${persp.explanation}` : ''
+        } ${item.statusDetail ? `· ${item.statusDetail}` : ''} (Click to open chart)`}
         className={`inline-flex items-baseline gap-1.5 px-2.5 text-[11px] transition-colors shrink-0 cursor-pointer ${
           isClosed
             ? 'bg-white hover:bg-slate-50 text-slate-900 border border-slate-200 dark:border-white rounded py-0.5 my-0.5 mx-0.5'
@@ -472,9 +543,14 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
         />
         <span className={`font-mono text-[10px] tabular-nums ${colorCls}`}>
           {item.price > 0
-            ? `${item.chgPct >= 0 ? '+' : ''}${item.chgPct.toFixed(2)}%`
+            ? `${dirArrow ? `${dirArrow} ` : ''}${displayPct >= 0 ? '+' : ''}${displayPct.toFixed(2)}%`
             : ''}
         </span>
+        {indiaLens && persp.impactTag && item.price > 0 && (
+          <span className={`font-mono text-[9.5px] font-semibold ${colorCls} opacity-90`}>
+            {persp.impactTag}
+          </span>
+        )}
         {isClosed && mktStatus?.hoursText && (
           <span className="font-mono text-[10px] font-bold tabular-nums text-slate-900">
             {mktStatus.hoursText}
@@ -486,13 +562,9 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
   };
 
   const liveStripCategories = useMemo(() => {
-    const order: TickerCategory[] = [
-      'indices',
-      'futures',
-      'crypto',
-      'commodities',
-      'forex',
-    ];
+    const order: TickerCategory[] = indiaLens
+      ? ['indices', 'forex', 'crypto', 'commodities', 'futures']
+      : ['indices', 'futures', 'crypto', 'commodities', 'forex'];
     const seen = new Set<string>();
     return order
       .map((cat) => ({
@@ -506,7 +578,7 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
         }),
       }))
       .filter((entry) => entry.list.length > 0);
-  }, [itemsByCategory, marketStatusByTicker]);
+  }, [itemsByCategory, marketStatusByTicker, indiaLens]);
 
   const liveStripCount = useMemo(
     () => liveStripCategories.reduce((sum, c) => sum + c.list.length, 0),
@@ -519,6 +591,41 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
       key={copyKey}
       className="flex items-center min-w-[calc(100vw-3rem)] shrink-0 pr-3"
     >
+      {indiaLens && (indiaMacroPulse.dxyPct != null || indiaMacroPulse.inrStrengthPct != null) && (
+        <button
+          type="button"
+          onClick={() => onOpenMacroRelations?.()}
+          title="Open Macro & INR Relations tab to analyze USD, Rupee, Gold & Crypto drivers"
+          className="inline-flex items-center gap-2 px-2.5 py-1 text-[10.5px] font-mono font-semibold shrink-0 hover:bg-slate-200/70 dark:hover:bg-slate-800/80 transition-colors cursor-pointer border-r border-[var(--line)] mr-1"
+        >
+          <span className="text-amber-600 dark:text-amber-400">IN LENS</span>
+          {indiaMacroPulse.inrStrengthPct != null && (
+            <span
+              className={
+                indiaMacroPulse.inrStrengthPct >= 0
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
+              }
+            >
+              INR {indiaMacroPulse.inrStrengthPct >= 0 ? '▲ +' : '▼ '}
+              {indiaMacroPulse.inrStrengthPct.toFixed(2)}%
+            </span>
+          )}
+          {indiaMacroPulse.dxyPct != null && (
+            <span
+              className={
+                indiaMacroPulse.dxyTone === 'pos'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : indiaMacroPulse.dxyTone === 'neg'
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-slate-500 dark:text-slate-400'
+              }
+            >
+              {indiaMacroPulse.dxyVerdict}
+            </span>
+          )}
+        </button>
+      )}
       {liveStripCategories.map(({ cat, meta, list }, catIdx) => {
         const CatIcon = meta.Icon;
         return (
@@ -567,8 +674,50 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
               </div>
             </div>
 
-            {/* Controls: Refresh Rate, Manual Refresh & Close */}
+            {/* Controls: Perspective Mode, Refresh Rate, Macro Tab & Close */}
             <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-0.5 text-xs font-mono">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!indiaLens) toggleIndiaLens();
+                  }}
+                  className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                    indiaLens
+                      ? 'bg-amber-600 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  India Lens
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (indiaLens) toggleIndiaLens();
+                  }}
+                  className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                    !indiaLens
+                      ? 'bg-blue-600 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  Raw USD
+                </button>
+              </div>
+
+              {onOpenMacroRelations && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBreakdownOpen(false);
+                    onOpenMacroRelations();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold cursor-pointer"
+                >
+                  <span>Macro &amp; INR Tab</span>
+                </button>
+              )}
+
               <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-0.5 text-xs font-mono">
                 <span className="px-2 text-[10px] text-slate-400">Refresh:</span>
                 {[
@@ -621,6 +770,77 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
               </button>
             </div>
           </div>
+
+          {indiaLens && (
+            <div className="td-card grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[var(--line)] overflow-hidden text-xs">
+              <div className="p-3 space-y-0.5">
+                <div className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                  Rupee Strength (USD/INR Inverted)
+                </div>
+                <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
+                  <span className="font-bold text-slate-900 dark:text-slate-100">
+                    ₹{indiaMacroPulse.usdInr?.price ? indiaMacroPulse.usdInr.price.toFixed(2) : '—'}
+                  </span>
+                  {indiaMacroPulse.inrStrengthPct != null && (
+                    <span
+                      className={`font-semibold ${
+                        indiaMacroPulse.inrStrengthPct >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {indiaMacroPulse.inrStrengthPct >= 0 ? '▲ INR Stronger +' : '▼ INR Weaker '}
+                      {indiaMacroPulse.inrStrengthPct.toFixed(2)}%
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="p-3 space-y-0.5">
+                <div className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                  US Dollar (DXY) → Gold &amp; Crypto Impulse
+                </div>
+                <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
+                  <span className="font-bold text-slate-900 dark:text-slate-100">
+                    {indiaMacroPulse.dxy?.price ? indiaMacroPulse.dxy.price.toFixed(2) : '—'}
+                  </span>
+                  <span
+                    className={`font-semibold ${
+                      indiaMacroPulse.dxyTone === 'pos'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : indiaMacroPulse.dxyTone === 'neg'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-slate-500'
+                    }`}
+                  >
+                    {indiaMacroPulse.dxyVerdict}
+                  </span>
+                </div>
+              </div>
+              <div className="p-3 space-y-0.5">
+                <div className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                  Crude Import Pressure (WTI)
+                </div>
+                <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
+                  <span className="font-bold text-slate-900 dark:text-slate-100">
+                    ${indiaMacroPulse.crude?.price ? indiaMacroPulse.crude.price.toFixed(2) : '—'}
+                  </span>
+                  {indiaMacroPulse.crudePct != null && (
+                    <span
+                      className={`font-semibold ${
+                        -indiaMacroPulse.crudePct >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {-indiaMacroPulse.crudePct >= 0
+                        ? `▲ Import Tailwind (${indiaMacroPulse.crudePct.toFixed(2)}%)`
+                        : `▼ Import Drag (+${indiaMacroPulse.crudePct.toFixed(2)}%)`}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Breadth & Sentiment Summary Strip (single-elevation divided grid) */}
           <div className="td-card grid grid-cols-1 md:grid-cols-4 divide-y md:divide-y-0 md:divide-x divide-[var(--line)] overflow-hidden">
@@ -730,9 +950,11 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
             ).map((spec) => {
               const item = tickerMap[spec.tvTicker];
               const price = item?.price || 0;
-              const chg = item?.chgPct || 0;
-              const isUp = chg > 0;
-              const isDown = chg < 0;
+              const rawChg = item?.chgPct || 0;
+              const persp = evaluateIndiaPerspective(spec.chartSym || spec.code, rawChg, indiaLens);
+              const chg = persp.isInvertedForIndia ? persp.effectivePct : rawChg;
+              const isPos = persp.sentiment === 'positive';
+              const isNeg = persp.sentiment === 'negative';
               const mktStatus = marketStatusByTicker[spec.tvTicker];
               const isClosed = Boolean(mktStatus && !mktStatus.isOpen);
 
@@ -744,6 +966,7 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
                     onSelectSymbol?.(spec.chartSym, spec.chartSrc);
                     setBreakdownOpen(false);
                   }}
+                  title={persp.explanation}
                   className={`flex flex-col p-2.5 rounded-xl border transition-all text-left cursor-pointer group ${
                     isClosed
                       ? 'bg-white hover:bg-slate-50 border-slate-300 dark:border-white text-slate-900'
@@ -761,6 +984,19 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
                       {spec.code}
                     </span>
                     <div className="flex items-center gap-1">
+                      {indiaLens && persp.impactTag && price > 0 && (
+                        <span
+                          className={`font-mono text-[9.5px] font-bold ${
+                            isPos
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : isNeg
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {persp.impactTag}
+                        </span>
+                      )}
                       {isClosed && mktStatus?.hoursText && (
                         <span className="font-mono text-[10px] font-bold tabular-nums text-slate-900">
                           {mktStatus.hoursText}
@@ -784,19 +1020,21 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
                     <span
                       className={`font-mono text-[11px] font-semibold tabular-nums ${
                         isClosed
-                          ? isUp
+                          ? isPos
                             ? 'text-emerald-700'
-                            : isDown
+                            : isNeg
                               ? 'text-rose-700'
                               : 'text-slate-500'
-                          : isUp
+                          : isPos
                             ? 'text-emerald-600 dark:text-emerald-400'
-                            : isDown
+                            : isNeg
                               ? 'text-rose-600 dark:text-rose-400'
                               : 'text-slate-400'
                       }`}
                     >
-                      {price > 0 ? `${isUp ? '+' : ''}${chg.toFixed(2)}%` : ''}
+                      {price > 0
+                        ? `${persp.isInvertedForIndia ? (isPos ? '▲ ' : isNeg ? '▼ ' : '') : ''}${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%`
+                        : ''}
                     </span>
                   </div>
                 </button>
@@ -806,10 +1044,10 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
         </div>
       )}
 
-      {/* Bottom Bar: Left Breakdown Trigger + Right Scrolling Marquee Track */}
+      {/* Bottom Bar: Left Breakdown + India Lens Trigger + Right Scrolling Marquee Track */}
       <div className="flex items-center w-full min-w-0">
-        {/* Breakdown Control Pill */}
-        <div className="shrink-0 flex items-center px-1.5 py-1 border-r border-[var(--line)] bg-[var(--surface)] z-10">
+        {/* Breakdown & India Lens Control */}
+        <div className="shrink-0 flex items-center gap-1 px-1.5 py-1 border-r border-[var(--line)] bg-[var(--surface)] z-10">
           <button
             type="button"
             onClick={() => setBreakdownOpen((prev) => !prev)}
@@ -826,6 +1064,22 @@ export const LiveTicker: React.FC<LiveTickerProps> = React.memo(({
             ) : (
               <ChevronUp className="w-3 h-3" />
             )}
+          </button>
+          <button
+            type="button"
+            onClick={toggleIndiaLens}
+            title={
+              indiaLens
+                ? 'India Lens ON: USD/INR up = Rupee weaker (Red ▼), USD weak = Gold/Crypto tailwind (Green ▲). Click for Raw USD.'
+                : 'Raw Global mode: Standard price % direction. Click for India Macro Perspective.'
+            }
+            className={`px-1.5 py-1 rounded-md font-mono text-[10px] font-bold transition-colors cursor-pointer ${
+              indiaLens
+                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25'
+                : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-300/70'
+            }`}
+          >
+            {indiaLens ? 'IN' : 'RAW'}
           </button>
         </div>
 

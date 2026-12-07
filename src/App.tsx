@@ -45,6 +45,7 @@ import {
   VIEW_LABELS,
 } from './services/symbols';
 import {
+  ChartTimezone,
   clamp,
   fp,
   getSavedSessions,
@@ -103,6 +104,9 @@ const ScoreGuideView = lazy(() =>
 const CryptoMarketsView = lazy(() =>
   import('./components/CryptoMarketsView').then((m) => ({ default: m.CryptoMarketsView }))
 );
+const CoinInfoTab = lazy(() =>
+  import('./components/CoinInfoTab').then((m) => ({ default: m.CoinInfoTab }))
+);
 const LiveOrderFlowCharts = lazy(() =>
   import('./components/LiveOrderFlowCharts').then((m) => ({ default: m.LiveOrderFlowCharts }))
 );
@@ -117,6 +121,9 @@ const MarketNewsView = lazy(() =>
 );
 const ForexCalendarView = lazy(() =>
   import('./components/ForexCalendarView').then((m) => ({ default: m.ForexCalendarView }))
+);
+const MacroRelationsView = lazy(() =>
+  import('./components/MacroRelationsView').then((m) => ({ default: m.MacroRelationsView }))
 );
 const CryptoConsolidatedDashboardView = lazy(() =>
   import('./components/CryptoConsolidatedDashboardView').then((m) => ({
@@ -360,6 +367,8 @@ const DEFAULT_SETTINGS: ChartSettingsState = {
   higherTfCandleTf: 'auto',
   quickTradeOn: true,
   quickTradeLotMult: 1,
+  quickTradeLotMode: 'mult',
+  quickTradeDefaultLot: 0.001,
   quickTradeLeverage: 150,
   quickTradeMarginMode: 'ISOLATED',
   quickTradeShowPnl: true,
@@ -378,6 +387,7 @@ const DEFAULT_SETTINGS: ChartSettingsState = {
   hoverRevealControls: false,
   volumeUnderlayOn: true,
   quickTfBar: true,
+  chartTz: 'Asia/Kolkata',
 };
 
 function readPrefs(): Record<string, unknown> {
@@ -541,6 +551,12 @@ function AppInner({
   const [settings, setSettings] = useState<ChartSettingsState>(() => ({
     ...DEFAULT_SETTINGS,
     ctype: (initialPrefs.ctype as ChartSettingsState['ctype']) || 'candle',
+    chartTz:
+      initialPrefs.chartTz === 'UTC' ||
+      initialPrefs.chartTz === 'America/New_York' ||
+      initialPrefs.chartTz === 'local'
+        ? (initialPrefs.chartTz as ChartTimezone)
+        : 'Asia/Kolkata',
     majorVolHideText: Boolean(initialPrefs.majorVolHideText),
     minScore: Number.isFinite(Number(initialPrefs.minScore)) ? Number(initialPrefs.minScore) : 40,
     vpRange:
@@ -571,9 +587,14 @@ function AppInner({
     higherTfCandleTf: typeof initialPrefs.higherTfCandleTf === 'string' && initialPrefs.higherTfCandleTf ? initialPrefs.higherTfCandleTf : 'auto',
     quickTradeOn: initialPrefs.quickTradeOn === false ? false : true,
     quickTradeLotMult:
-      Number.isFinite(Number(initialPrefs.quickTradeLotMult)) && Number(initialPrefs.quickTradeLotMult) >= 1
+      Number.isFinite(Number(initialPrefs.quickTradeLotMult)) && Number(initialPrefs.quickTradeLotMult) >= 0.1
         ? Number(initialPrefs.quickTradeLotMult)
         : 1,
+    quickTradeLotMode: initialPrefs.quickTradeLotMode === 'fixed' ? 'fixed' : 'mult',
+    quickTradeDefaultLot:
+      Number.isFinite(Number(initialPrefs.quickTradeDefaultLot)) && Number(initialPrefs.quickTradeDefaultLot) > 0
+        ? Number(initialPrefs.quickTradeDefaultLot)
+        : 0.001,
     quickTradeLeverage:
       Number.isFinite(Number(initialPrefs.quickTradeLeverage)) && Number(initialPrefs.quickTradeLeverage) >= 1
         ? Math.min(1000, Number(initialPrefs.quickTradeLeverage))
@@ -741,6 +762,9 @@ function AppInner({
         appendNotification('price', msg);
       } else if (low.includes('breakout') || low.includes('crossed')) {
         appendNotification('breakout', msg);
+        if (alertSoundRef.current && !isGlobalSoundMuted()) {
+          playAlertBeep();
+        }
       } else if (
         low.startsWith('auto-closed') ||
         low.startsWith('filled ') ||
@@ -825,6 +849,8 @@ function AppInner({
         higherTfCandleTf: settings.higherTfCandleTf,
         quickTradeOn: settings.quickTradeOn,
         quickTradeLotMult: settings.quickTradeLotMult,
+        quickTradeLotMode: settings.quickTradeLotMode,
+        quickTradeDefaultLot: settings.quickTradeDefaultLot,
         quickTradeLeverage: settings.quickTradeLeverage,
         quickTradeMarginMode: settings.quickTradeMarginMode,
         quickTradeShowPnl: settings.quickTradeShowPnl,
@@ -857,6 +883,7 @@ function AppInner({
         hoverRevealControls: settings.hoverRevealControls,
         volumeUnderlayOn: settings.volumeUnderlayOn,
         quickTfBar: settings.quickTfBar,
+        chartTz: settings.chartTz,
         alertSound,
       });
     }, 250);
@@ -1148,6 +1175,9 @@ function AppInner({
 
   const activeFeedKeyRef = useRef('');
   const lastFastCandleDeltaAtRef = useRef(0);
+  const pageRef = useRef(page);
+  pageRef.current = page;
+  const lastBackgroundCandleCommitRef = useRef(0);
 
   useEffect(() => {
     if (!isCryptoFeedActive && !isYahooDailyActive) {
@@ -1222,7 +1252,7 @@ function AppInner({
               symbol: sym,
               tf: activeTf,
               market: picked.market,
-              throttleMs: 20,
+              throttleMs: 65,
             },
             {
               onHeartbeat: (ts) => {
@@ -1242,8 +1272,14 @@ function AppInner({
                 }
               },
               onDelta: (delta) => {
-                if (!alive) return;
-                lastFastCandleDeltaAtRef.current = Date.now();
+                if (!alive || document.hidden) return;
+                const nowMs = Date.now();
+                lastFastCandleDeltaAtRef.current = nowMs;
+                const onChartView = CHART_VIEWS.has(pageRef.current);
+                if (!onChartView && !delta.kline?.closed && nowMs - lastBackgroundCandleCommitRef.current < 800) {
+                  return;
+                }
+                lastBackgroundCandleCommitRef.current = nowMs;
                 setCandles((prev) => applyFastCandleDelta(prev, delta, 500, tfMs));
               },
             }
@@ -1252,13 +1288,16 @@ function AppInner({
           // Mirror LiveTicker's real-time !miniTicker@arr stream onto the active crypto chart
           // whenever the single-pair stream is quiet or lagging, so chart & moving bar stay locked.
           stopMini = subscribeMiniTickers((snap) => {
-            if (!alive) return;
+            if (!alive || document.hidden) return;
             const entry =
               snap.get(cleanSym, picked.market) ||
               snap.get(cleanSym, picked.market === 'spot' ? 'fut' : 'spot');
             if (!entry || !Number.isFinite(entry.price) || entry.price <= 0) return;
             const tsNow = Date.now();
             if (tsNow - lastFastCandleDeltaAtRef.current < 350) return;
+            const onChartView = CHART_VIEWS.has(pageRef.current);
+            if (!onChartView && tsNow - lastBackgroundCandleCommitRef.current < 800) return;
+            lastBackgroundCandleCommitRef.current = tsNow;
             setCandles((prev) => {
               if (!prev.length) return prev;
               const next = applyFastCandleDelta(
@@ -1924,8 +1963,13 @@ function AppInner({
           nav={nav}
           page={page}
           expanded={railExpanded}
+          sym={sym}
+          src={src}
+          tf={tf}
+          snapshotRows={snapshot.rows}
           onToggleExpand={handleToggleRail}
           onSelect={handleSelectNav}
+          onSelectSymbol={handleHeaderSelectSymbol}
         />
 
       {/* Main Content */}
@@ -1980,6 +2024,17 @@ function AppInner({
         {/* A · Real Forex Factory Economic Calendar & Events */}
         {page === 'forexCalendar' && (
           <ForexCalendarView
+            onSelectSymbol={(s, nextSrc) => handleSelectSymbol(s, nextSrc)}
+          />
+        )}
+
+        {/* A · India Macro Lens & Inter-Market Price Relationships */}
+        {page === 'macroRelations' && (
+          <MacroRelationsView
+            theme={theme}
+            activeSym={sym}
+            activeSrc={src}
+            snapshotRows={snapshot.rows}
             onSelectSymbol={(s, nextSrc) => handleSelectSymbol(s, nextSrc)}
           />
         )}
@@ -2381,9 +2436,34 @@ function AppInner({
             onGroupedChange={setGroupedBook}
             onSelectSymbol={(s, nextSrc) => handleSelectSymbol(s, nextSrc)}
             onOpenChart={(s, nextSrc) => {
-              if (s && nextSrc) handleSelectSymbol(s, nextSrc);
-              setPage('chart');
+              if (s && nextSrc) {
+                handleSelectSymbol(s, nextSrc);
+                if (nextSrc === 'bn') setPage('chart');
+              } else {
+                setPage('chart');
+              }
             }}
+          />
+        )}
+
+        {/* B · Coin Info, Business, Multi-Source Targets & Live ETF Rates/Performance */}
+        {page === 'coinInfo' && (
+          <CoinInfoTab
+            sym={sym}
+            src={src}
+            lastPrice={candles.length ? candles[candles.length - 1].c : null}
+            dataSource={dataSource}
+            theme={theme}
+            onSelectSymbol={(s, nextSrc) => handleSelectSymbol(s, nextSrc)}
+            onOpenChart={(s, nextSrc) => {
+              if (s && nextSrc) {
+                handleSelectSymbol(s, nextSrc);
+                if (nextSrc === 'bn') setPage('chart');
+              } else {
+                setPage('chart');
+              }
+            }}
+            onToast={pushToast}
           />
         )}
 
@@ -2560,6 +2640,7 @@ function AppInner({
         onSnapshot={setSnapshot}
         onSelectSymbol={handleLiveTickerSelect}
         onBreakoutAlert={handleLiveBreakoutAlert}
+        onOpenMacroRelations={() => handleSelectNav('tv', 'macroRelations')}
       />
 
       {/* Subtle Pending Google Sheets Push Pill */}

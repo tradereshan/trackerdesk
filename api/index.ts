@@ -2,7 +2,9 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { gzip } from 'node:zlib';
+import { createHash } from 'node:crypto';
 import { GoogleGenAI, Type } from '@google/genai';
+import { registerCryptoInfoRoutes } from './cryptoInfo.ts';
 
 
 type NewsCategoryKey = 'crypto' | 'nasdaq' | 'dollar' | 'crude' | 'india';
@@ -2907,37 +2909,52 @@ export function createApiApp(): express.Express {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
 
-  // Lightweight gzip compression for API & JSON payloads (> 1 KB) in standalone Node server
-  if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
-    app.use((req, res, next) => {
-      const acceptEnc = String(req.headers['accept-encoding'] || '');
-      if (!/\bgzip\b/i.test(acceptEnc) || req.method === 'HEAD') {
-        next();
-        return;
-      }
-      const origJson = res.json.bind(res);
-      res.json = ((body: unknown) => {
-        if (res.headersSent) return origJson(body);
-        const raw = JSON.stringify(body);
-        if (raw.length < 1024) {
-          return origJson(body);
-        }
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader('Vary', 'Accept-Encoding');
-        gzip(Buffer.from(raw, 'utf8'), (err, compressed) => {
-          if (err || res.headersSent) {
-            if (!res.headersSent) res.send(raw);
-            return;
+  // Conditional ETag (304 Not Modified) + lightweight gzip compression for API & JSON payloads
+  app.use((req, res, next) => {
+    const canGzip =
+      !process.env.VERCEL &&
+      !process.env.AWS_LAMBDA_FUNCTION_NAME &&
+      /\bgzip\b/i.test(String(req.headers['accept-encoding'] || '')) &&
+      req.method !== 'HEAD';
+    const origJson = res.json.bind(res);
+
+    res.json = ((body: unknown) => {
+      if (res.headersSent) return origJson(body);
+      const raw = JSON.stringify(body);
+      const statusCode = res.statusCode || 200;
+
+      if (req.method === 'GET' && statusCode === 200) {
+        const etag = `"${createHash('sha1').update(raw).digest('base64url').slice(0, 20)}"`;
+        res.setHeader('ETag', etag);
+        const ifNoneMatch = String(req.headers['if-none-match'] || '');
+        if (ifNoneMatch) {
+          const tags = ifNoneMatch.split(',').map((t) => t.trim().replace(/^W\//, ''));
+          if (tags.includes(etag) || tags.includes('*')) {
+            res.status(304).end();
+            return res;
           }
-          res.setHeader('Content-Encoding', 'gzip');
-          res.setHeader('Content-Length', String(compressed.length));
-          res.end(compressed);
-        });
-        return res;
-      }) as typeof res.json;
-      next();
-    });
-  }
+        }
+      }
+
+      if (!canGzip || raw.length < 1024) {
+        return origJson(body);
+      }
+
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Vary', 'Accept-Encoding');
+      gzip(Buffer.from(raw, 'utf8'), (err, compressed) => {
+        if (err || res.headersSent) {
+          if (!res.headersSent) res.send(raw);
+          return;
+        }
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Content-Length', String(compressed.length));
+        res.end(compressed);
+      });
+      return res;
+    }) as typeof res.json;
+    next();
+  });
 
   app.get('/api/health', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -3780,6 +3797,8 @@ export function createApiApp(): express.Express {
       });
     }
   });
+
+  registerCryptoInfoRoutes(app);
 
   // Never allow /api/* routes or API middleware errors to fall through to HTML / Vite SPA fallback
   app.use('/api', (_req, res) => {

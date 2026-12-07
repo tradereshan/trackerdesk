@@ -29,7 +29,7 @@ import { ASSETS, NORMAL_TFS, TFS, YF_NAMES, assetOf } from '../services/symbols'
 import { boll, heikin } from '../utils/indicators';
 import { analyze } from '../utils/patterns';
 import { ChartSettingsState } from './Toolbar';
-import { clamp, fmtT, fp, MON, pad2, timeParts } from '../utils/format';
+import { clamp, fmtT, fp, INDIA_TZ, MON, pad2, timeParts } from '../utils/format';
 import {
   computeDayReferenceLevels,
   computeLargerTfCandleLevels,
@@ -144,8 +144,8 @@ function getCssColors(theme: 'slate' | 'paper') {
   };
 }
 
-function lwTick(t: number, type: number): string {
-  const d = timeParts(t * 1000);
+function lwTick(t: number, type: number, zone: string = INDIA_TZ): string {
+  const d = timeParts(t * 1000, zone);
   if (type === 0) return String(d.year);
   if (type === 1) return MON[d.month - 1] || '';
   if (type === 2) return `${pad2(d.day)} ${MON[d.month - 1] || ''}`;
@@ -529,9 +529,10 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
         secondsVisible: false,
         rightOffset: 2,
         minBarSpacing: 1.2,
-        tickMarkFormatter: lwTick as any,
+        tickMarkFormatter: ((t: number, type: number) =>
+          lwTick(t, type, settings.chartTz || INDIA_TZ)) as any,
       },
-      localization: { timeFormatter: (t: number) => fmtT(t * 1000) },
+      localization: { timeFormatter: (t: number) => fmtT(t * 1000, settings.chartTz || INDIA_TZ) },
       handleScroll: {
         mouseWheel: true,
         pressedMouseMove: true,
@@ -1426,11 +1427,12 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
     return () => registerControls(slot.id, null);
   }, [slot.id, registerControls, syncCrosshair, syncRange]);
 
-  // React to theme updates
+  // React to theme and timezone updates
   useEffect(() => {
     const ch = chartRef.current;
     if (!ch) return;
     const C = getCssColors(theme);
+    const tz = settings.chartTz || INDIA_TZ;
     ch.applyOptions({
       layout: { background: { type: LWC.ColorType.Solid, color: C.bg }, textColor: C.mute },
       grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
@@ -1439,10 +1441,16 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
         horzLine: { color: C.mute, labelBackgroundColor: C.mute },
       },
       rightPriceScale: { borderColor: C.line },
-      timeScale: { borderColor: C.line },
+      timeScale: {
+        borderColor: C.line,
+        tickMarkFormatter: ((t: number, type: number) => lwTick(t, type, tz)) as any,
+      },
+      localization: {
+        timeFormatter: (t: number) => fmtT(t * 1000, tz),
+      },
     });
     paintAxisFnRef.current();
-  }, [theme, settings.sessionAxisOn, settings.sessionAxisMarkets, settings.macroEventsOn, settings.keyLevelsOn, settings.candleClusterOn, settings.candleClusterLevels, relevantMacroEvents]);
+  }, [theme, settings.chartTz, settings.sessionAxisOn, settings.sessionAxisMarkets, settings.macroEventsOn, settings.keyLevelsOn, settings.candleClusterOn, settings.candleClusterLevels, relevantMacroEvents]);
 
   // Apply series data + lightweight overlays
   useEffect(() => {
@@ -1810,7 +1818,7 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
           <span>{loading ? 'Loading candles…' : error || 'No bars'}</span>
         )}
         <span className="shrink-0 opacity-75">
-          {bar ? fmtT(bar.t) : `${feedCfg.market.toUpperCase()} · ${feedCfg.tf}`}
+          {bar ? fmtT(bar.t, settings.chartTz || INDIA_TZ) : `${feedCfg.market.toUpperCase()} · ${feedCfg.tf}`}
         </span>
       </div>
 

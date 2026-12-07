@@ -11,6 +11,7 @@ import {
 import { ForexCalendarEvent, ForexImpact, PageSheetTable, SymbolSource } from '../types';
 import { usePublishPageSheet } from '../hooks/usePublishPageSheet';
 import { downloadLocal } from '../utils/format';
+import { cachedFetchJson } from '../utils/networkCache';
 
 interface ForexCalendarViewProps {
   onSelectSymbol?: (sym: string, src: SymbolSource) => void;
@@ -145,7 +146,9 @@ export const ForexCalendarView: React.FC<ForexCalendarViewProps> = ({
 
   // Keep countdowns fresh every 30s
   useEffect(() => {
-    const interval = setInterval(() => setNow(Date.now()), 30000);
+    const interval = setInterval(() => {
+      if (!document.hidden) setNow(Date.now());
+    }, 30000);
     return () => clearInterval(interval);
   }, []);
 
@@ -154,10 +157,20 @@ export const ForexCalendarView: React.FC<ForexCalendarViewProps> = ({
     setError('');
     try {
       const url = `/api/forex-calendar${refresh ? '?refresh=1' : ''}`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (!data.ok) throw new Error(data.error || 'Failed to load calendar');
+      const data = await cachedFetchJson<{
+        ok?: boolean;
+        error?: string;
+        events?: ForexCalendarEvent[];
+        source?: string;
+        fetchedAt?: number;
+      }>(url, {
+        cacheKey: 'forex-calendar:all',
+        ttlMs: 3 * 60_000,
+        persistKey: 'forex-calendar:all',
+        persistTtlMs: 12 * 60_000,
+        force: refresh,
+        validate: (d) => Boolean(d?.ok),
+      });
       setEvents(data.events || []);
       setSourceTag(data.source || 'forex-factory');
       setFetchedAt(data.fetchedAt || Date.now());

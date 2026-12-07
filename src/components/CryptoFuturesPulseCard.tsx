@@ -46,13 +46,24 @@ export const CryptoFuturesPulseCard: React.FC<CryptoFuturesPulseCardProps> = ({
   useEffect(() => {
     if (!active) return;
     load(false);
-    const id = window.setInterval(() => load(false), 30000);
-    return () => window.clearInterval(id);
+    const id = window.setInterval(() => {
+      if (!document.hidden) load(false);
+    }, 30000);
+    const onVis = () => {
+      if (!document.hidden) load(false);
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [active, load]);
 
   useEffect(() => {
     if (!active || !data?.nextFundingTime) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    const id = window.setInterval(() => {
+      if (!document.hidden) setNowMs(Date.now());
+    }, 1000);
     return () => window.clearInterval(id);
   }, [active, data?.nextFundingTime]);
 

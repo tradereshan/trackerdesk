@@ -31,6 +31,10 @@ import {
   computeSimTradeMtm,
   formatQuickTradeLineTitle,
   priceDecimalsFor,
+  resolveTradeLotSize,
+  computeTpSlPrices,
+  QUICK_TRADE_LEV_OPTIONS,
+  QUICK_TRADE_LOT_MULTS,
 } from '../utils/quickTrade';
 import {
   PaneId,
@@ -50,7 +54,19 @@ import {
   patternCategory,
   projectionLevels,
 } from '../utils/patterns';
-import { MON, clamp, fmtT, fp, fv, istStamp, pad2, readStorageJson, timeParts, writeStorageJson } from '../utils/format';
+import {
+  INDIA_TZ,
+  MON,
+  clamp,
+  fmtT,
+  fp,
+  fv,
+  istStamp,
+  pad2,
+  readStorageJson,
+  timeParts,
+  writeStorageJson,
+} from '../utils/format';
 import { ASSETS, YF_NAMES, YF_TF, assetOf, lbl } from '../services/symbols';
 import { loadKlines } from '../services/marketApi';
 import * as LWC from 'lightweight-charts';
@@ -126,6 +142,9 @@ import {
   TrendingUp,
   Type,
   Undo2,
+  Check,
+  Edit3,
+  Settings,
   SlidersHorizontal,
   Minimize2,
   X,
@@ -224,8 +243,8 @@ function getCssColors(themeOverride?: 'slate' | 'paper') {
   };
 }
 
-function lwTick(t: number, type: number): string {
-  const d = timeParts(t * 1000);
+function lwTick(t: number, type: number, zone: string = INDIA_TZ): string {
+  const d = timeParts(t * 1000, zone);
   if (type === 0) return String(d.year);
   if (type === 1) return MON[d.month - 1] || '';
   if (type === 2) return `${pad2(d.day)} ${MON[d.month - 1] || ''}`;
@@ -367,7 +386,23 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
   },
   ref
 ) {
-  const { simTrades, simOrders, simAlerts, holdings, addSimAlert, openSimTrade, closeSimTrade, updateSimTradeTargets } = useAppData();
+  const {
+    simTrades,
+    simOrders,
+    simAlerts,
+    holdings,
+    addSimAlert,
+    openSimTrade,
+    closeSimTrade,
+    partialCloseSimTrade,
+    updateSimTradeTargets,
+  } = useAppData();
+  const chartTz = settings.chartTz || INDIA_TZ;
+  const [editingTradeId, setEditingTradeId] = useState<string | null>(null);
+  const [editSlPrice, setEditSlPrice] = useState<string>('');
+  const [editTpPrice, setEditTpPrice] = useState<string>('');
+  const [quickTradeConfigOpen, setQuickTradeConfigOpen] = useState<boolean>(false);
+  const [chartPositionsOpen, setChartPositionsOpen] = useState<boolean>(false);
   const cardRef = useRef<HTMLDivElement>(null);
   const lwcHostRef = useRef<HTMLDivElement>(null);
   const cvRef = useRef<HTMLCanvasElement>(null);
@@ -3004,7 +3039,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       }
     };
     load();
-    const refreshMs = resolvedLtf === '1s' ? 5_000 : resolvedLtf === '1m' ? 12_000 : 25_000;
+    const refreshMs = resolvedLtf === '1s' ? 10_000 : resolvedLtf === '1m' ? 20_000 : 35_000;
     const timer = setInterval(() => {
       if (!document.hidden) load();
     }, refreshMs);
@@ -3496,7 +3531,9 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     const first = Math.max(0, Math.floor(end - lw.view.count));
     const last = Math.min(c.length - 1, Math.ceil(end) - 1);
     const bars = Math.max(0, last - first + 1);
-    const range = bars ? `${istStamp(c[first].t)}  —  ${istStamp(c[last].t)}` : 'Range unavailable';
+    const range = bars
+      ? `${istStamp(c[first].t, chartTz)}  —  ${istStamp(c[last].t, chartTz)}`
+      : 'Range unavailable';
     const source =
       src === 'nse'
         ? 'NSE · MarketAPI2 stock_hist'
@@ -3525,7 +3562,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     g.font = '12px "JetBrains Mono", monospace';
     g.fillText(fitText(`Visible range: ${range}`, cssW - 36), 18, 83);
     g.font = '11px "JetBrains Mono", monospace';
-    g.fillText(fitText(`Exported: ${istStamp(taken.getTime())}`, cssW - 36), 18, 102);
+    g.fillText(fitText(`Exported: ${istStamp(taken.getTime(), chartTz)}`, cssW - 36), 18, 102);
 
     g.strokeStyle = C.line;
     g.lineWidth = 1;
@@ -3696,9 +3733,13 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
         secondsVisible: false,
         rightOffset: 2,
         minBarSpacing: 1.2,
-        tickMarkFormatter: lwTick as any,
+        tickMarkFormatter: ((t: number, type: number) =>
+          lwTick(t, type, latestRef.current.settings.chartTz || INDIA_TZ)) as any,
       },
-      localization: { timeFormatter: (t: number) => fmtT(t * 1000) },
+      localization: {
+        timeFormatter: (t: number) =>
+          fmtT(t * 1000, latestRef.current.settings.chartTz || INDIA_TZ),
+      },
       handleScroll: {
         mouseWheel: true,
         pressedMouseMove: true,
@@ -3842,7 +3883,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     };
   }, [applyView, scheduleOverlay, recordRange, autoScrollPausedRef]);
 
-  // Update theme colors when `theme` changes
+  // Update theme colors & chart timezone when `theme` or `chartTz` changes
   useEffect(() => {
     const lw = lwRef.current;
     if (!lw.chart) return;
@@ -3856,15 +3897,21 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       },
       rightPriceScale: { visible: false, borderColor: C.line },
       leftPriceScale: { visible: false, borderColor: C.line },
-      timeScale: { borderColor: C.line },
-      ...(isPane ? {} : {}),
+      timeScale: {
+        borderColor: C.line,
+        tickMarkFormatter: ((t: number, type: number) => lwTick(t, type, chartTz)) as any,
+      },
+      localization: {
+        timeFormatter: (t: number) => fmtT(t * 1000, chartTz),
+        ...(isPane ? { priceFormatter: paneFmt } : {}),
+      },
     });
     lw.chart.applyOptions(opts(false));
     for (const p of lw.panes) {
       if (p.chart) p.chart.applyOptions(opts(true));
     }
     scheduleOverlay();
-  }, [theme, scheduleOverlay]);
+  }, [theme, chartTz, scheduleOverlay]);
 
   const matchesChartSym = useCallback(
     (itemSym: string, itemSrc?: string) => {
@@ -4465,9 +4512,14 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                 secondsVisible: false,
                 rightOffset: 3,
                 minBarSpacing: 1.2,
-                tickMarkFormatter: lwTick as any,
+                tickMarkFormatter: ((t: number, type: number) =>
+                  lwTick(t, type, latestRef.current.settings.chartTz || INDIA_TZ)) as any,
               },
-              localization: { timeFormatter: (t: number) => fmtT(t * 1000), priceFormatter: paneFmt },
+              localization: {
+                timeFormatter: (t: number) =>
+                  fmtT(t * 1000, latestRef.current.settings.chartTz || INDIA_TZ),
+                priceFormatter: paneFmt,
+              },
               handleScroll: {
                 mouseWheel: true,
                 pressedMouseMove: true,
@@ -4835,6 +4887,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     dataSource,
     settings.ctype,
     candles.length,
+    candles[candles.length - 1]?.c,
     showTradeLines,
     simTrades,
     simOrders,
@@ -5103,8 +5156,13 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
             const bid = quote ? quote.bid : lastClose;
             const ask = quote ? quote.ask : lastClose;
             const minLot = resolveMinLotSize(sym, src, lastClose);
+            const lotMode = settings.quickTradeLotMode || 'mult';
             const lotMult = settings.quickTradeLotMult || 1;
-            const qty = minLot * lotMult;
+            const qty = resolveTradeLotSize(sym, src, lastClose, {
+              quickTradeLotMode: lotMode,
+              quickTradeLotMult: lotMult,
+              quickTradeDefaultLot: settings.quickTradeDefaultLot,
+            });
             const leverage = settings.quickTradeLeverage || 150;
             const currency = src === 'nse' ? 'INR' : 'USD';
             const notionalUsd = (ask * qty) / (currency === 'INR' ? 84.5 : 1);
@@ -5114,10 +5172,8 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
             const slPct = settings.quickTradeSlPct ?? 1.5;
             const tpPct = settings.quickTradeTpPct ?? 3.0;
 
-            const buySl = slTpOn ? Number((ask * (1 - slPct / 100)).toFixed(priceDecimalsFor(ask))) : undefined;
-            const buyTp = slTpOn ? Number((ask * (1 + tpPct / 100)).toFixed(priceDecimalsFor(ask))) : undefined;
-            const sellSl = slTpOn ? Number((bid * (1 + slPct / 100)).toFixed(priceDecimalsFor(bid))) : undefined;
-            const sellTp = slTpOn ? Number((bid * (1 - tpPct / 100)).toFixed(priceDecimalsFor(bid))) : undefined;
+            const buyTargets = slTpOn ? computeTpSlPrices(ask, 'LONG', slPct, tpPct) : {};
+            const sellTargets = slTpOn ? computeTpSlPrices(bid, 'SHORT', slPct, tpPct) : {};
 
             const handleBuy = async () => {
               try {
@@ -5127,12 +5183,12 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                   side: 'LONG',
                   qty,
                   entryPrice: ask,
-                  stopLoss: buySl,
-                  takeProfit: buyTp,
+                  stopLoss: buyTargets.slPrice,
+                  takeProfit: buyTargets.tpPrice,
                   leverage,
                   marginUsedUsd: marginNeeded,
                   currency,
-                  notes: `1-Click Quick Trade LONG (${leverage}x, SL:${slPct}%, TP:${tpPct}%)`,
+                  notes: `1-Click Quick Trade LONG (${leverage}x${slTpOn ? `, SL:${slPct}%, TP:${tpPct}%` : ''})`,
                 });
                 onToast(`Quick Trade: Bought ${formatLotQty(qty)} ${sym} @ ${fp(ask)} (${leverage}x)`);
               } catch (err: any) {
@@ -5148,12 +5204,12 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                   side: 'SHORT',
                   qty,
                   entryPrice: bid,
-                  stopLoss: sellSl,
-                  takeProfit: sellTp,
+                  stopLoss: sellTargets.slPrice,
+                  takeProfit: sellTargets.tpPrice,
                   leverage,
                   marginUsedUsd: marginNeeded,
                   currency,
-                  notes: `1-Click Quick Trade SHORT (${leverage}x, SL:${slPct}%, TP:${tpPct}%)`,
+                  notes: `1-Click Quick Trade SHORT (${leverage}x${slTpOn ? `, SL:${slPct}%, TP:${tpPct}%` : ''})`,
                 });
                 onToast(`Quick Trade: Sold ${formatLotQty(qty)} ${sym} @ ${fp(bid)} (${leverage}x)`);
               } catch (err: any) {
@@ -5166,95 +5222,227 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
             );
 
             return (
-              <div className="absolute top-12 left-3 z-30 flex flex-col gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-xl text-xs max-w-xs">
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between gap-3 text-[10px] text-slate-500 font-mono px-0.5">
-                    <span>Lot: <strong className="text-slate-800 dark:text-slate-100">{formatLotQty(qty)}</strong></span>
-                    <span>Lev: <strong className="text-blue-600 dark:text-blue-400">{leverage}×</strong></span>
-                    {slTpOn && <span className="text-amber-600 dark:text-amber-400">SL {slPct}% · TP {tpPct}%</span>}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={handleSell}
-                      className="flex-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-[11px] shadow transition-colors cursor-pointer flex flex-col items-center"
-                    >
-                      <span>SELL / SHORT</span>
-                      <span className="font-mono text-[10px] opacity-95 tabular-nums">{fp(bid)}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleBuy}
-                      className="flex-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] shadow transition-colors cursor-pointer flex flex-col items-center"
-                    >
-                      <span>BUY / LONG</span>
-                      <span className="font-mono text-[10px] opacity-95 tabular-nums">{fp(ask)}</span>
-                    </button>
-                  </div>
+              <div className="absolute top-2 left-2 z-30 flex flex-col gap-1 p-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-xl text-xs w-[180px] max-w-[calc(100vw-2rem)]">
+                {/* 1-Click Compact Buy / Sell Buttons + Control Icon */}
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={handleSell}
+                    className="flex-1 px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 active:scale-[0.98] text-white font-bold text-[11px] shadow-xs cursor-pointer flex flex-col items-center leading-tight"
+                  >
+                    <span>SELL</span>
+                    <span className="font-mono text-[9px] opacity-90">{fp(bid)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleBuy}
+                    className="flex-1 px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white font-bold text-[11px] shadow-xs cursor-pointer flex flex-col items-center leading-tight"
+                  >
+                    <span>BUY</span>
+                    <span className="font-mono text-[9px] opacity-90">{fp(ask)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChartPositionsOpen(!chartPositionsOpen)}
+                    title={chartPositionsOpen ? "Close Live Trade Control" : "Control Open Live Trades"}
+                    className={`relative px-2 py-1.5 rounded border transition-colors cursor-pointer flex items-center justify-center shrink-0 ${
+                      activeSymbolTrades.length > 0
+                        ? 'border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400 font-bold'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    {activeSymbolTrades.length > 0 && (
+                      <span className="absolute -top-1 -right-1 px-1 rounded-full bg-blue-600 text-white font-mono text-[8px] leading-none">
+                        {activeSymbolTrades.length}
+                      </span>
+                    )}
+                  </button>
                 </div>
 
-                {/* Open Trades Management on Chart */}
-                {activeSymbolTrades.length > 0 && (
+                {/* Open Positions Control Drawer */}
+                {chartPositionsOpen && (
                   <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-1.5">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      Open Positions ({activeSymbolTrades.length})
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="font-semibold uppercase tracking-wider text-slate-400">
+                        Open Trades ({activeSymbolTrades.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setChartPositionsOpen(false)}
+                        className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        ✕
+                      </button>
                     </div>
-                    <div className="space-y-1 max-h-36 overflow-y-auto">
-                      {activeSymbolTrades.map((t) => {
-                        const mtm = computeSimTradeMtm(t, lastClose, 84.5);
-                        const isLong = t.side === 'LONG';
-                        const pnlCol = mtm.pnlUsd >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400';
-                        return (
-                          <div
-                            key={t.id}
-                            className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-[10.5px]"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1">
-                                <span className={isLong ? 'text-emerald-600' : 'text-rose-600'}>{t.side}</span>
-                                <span>{t.leverage}×</span>
-                                <span className="font-mono text-slate-400">{formatLotQty(t.qty)}</span>
+
+                    {activeSymbolTrades.length === 0 ? (
+                      <div className="py-2 text-center text-slate-400 text-[10px] italic">
+                        No open trades for {sym}
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                        {activeSymbolTrades.map((t) => {
+                          const mtm = computeSimTradeMtm(t, lastClose, 84.5);
+                          const isLong = t.side === 'LONG';
+                          const pnlCol = mtm.pnlUsd >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400';
+                          const isEditing = editingTradeId === t.id;
+
+                          return (
+                            <div
+                              key={t.id}
+                              className="p-2 rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-1.5 text-[10.5px]"
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1">
+                                    <span className={`px-1 py-0.2 rounded font-bold text-[9px] text-white ${isLong ? 'bg-emerald-600' : 'bg-rose-600'}`}>
+                                      {t.side}
+                                    </span>
+                                    <span className="font-mono text-blue-600 dark:text-blue-400">{t.leverage}×</span>
+                                    <span className="font-mono font-medium">{formatLotQty(t.qty)}</span>
+                                  </div>
+                                  <div className={`font-mono font-bold ${pnlCol} text-[11px]`}>
+                                    {formatSignedUsd(mtm.pnlUsd)} ({mtm.roePct >= 0 ? '+' : ''}{mtm.roePct.toFixed(1)}%)
+                                  </div>
+                                </div>
+
+                                {/* Action Buttons: BE, Edit TP/SL, 50% Close, Full Close */}
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        await updateSimTradeTargets(t.id, { stopLoss: t.entryPrice });
+                                        onToast(`Moved SL to BE (${fp(t.entryPrice)})`);
+                                      } catch (err: any) {
+                                        onToast(err?.message || 'Failed to update SL');
+                                      }
+                                    }}
+                                    title="Move Stop Loss to Break-Even"
+                                    className="px-1.5 py-0.5 rounded border border-blue-500/40 text-[9.5px] font-mono font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 cursor-pointer"
+                                  >
+                                    BE
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isEditing) {
+                                        setEditingTradeId(null);
+                                      } else {
+                                        setEditingTradeId(t.id);
+                                        setEditSlPrice(t.stopLoss ? String(t.stopLoss) : '');
+                                        setEditTpPrice(t.takeProfit ? String(t.takeProfit) : '');
+                                      }
+                                    }}
+                                    title="Modify TP & SL"
+                                    className={`px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-semibold cursor-pointer transition-colors ${
+                                      isEditing
+                                        ? 'border-amber-500 bg-amber-500 text-white'
+                                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                    }`}
+                                  >
+                                    TP/SL
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        await partialCloseSimTrade(t, 50, lastClose, mtm.pnlUsd * 0.5);
+                                        onToast(`Closed 50% (${formatSignedUsd(mtm.pnlUsd * 0.5)})`);
+                                      } catch (err: any) {
+                                        onToast(err?.message || 'Failed to partially close');
+                                      }
+                                    }}
+                                    title="Close 50%"
+                                    className="px-1.5 py-0.5 rounded border border-amber-500/40 text-[9.5px] font-mono font-semibold text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 cursor-pointer"
+                                  >
+                                    50%
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        await closeSimTrade(t, lastClose, mtm.pnlUsd);
+                                        onToast(`Closed trade @ ${fp(lastClose)} (${formatSignedUsd(mtm.pnlUsd)})`);
+                                      } catch (err: any) {
+                                        onToast(err?.message || 'Failed to close');
+                                      }
+                                    }}
+                                    title="Market Close"
+                                    className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[9.5px] font-mono font-semibold cursor-pointer"
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
                               </div>
-                              <div className={`font-mono font-bold ${pnlCol}`}>
-                                {formatSignedUsd(mtm.pnlUsd)} ({mtm.roePct >= 0 ? '+' : ''}{mtm.roePct.toFixed(1)}%)
-                              </div>
+
+                              {/* Inline TP / SL Modification Drawer */}
+                              {isEditing && (
+                                <div className="mt-1 pt-1.5 border-t border-amber-500/30 bg-amber-50/40 dark:bg-amber-950/20 p-2 rounded-md space-y-2 text-[10px]">
+                                  <div className="font-semibold text-amber-700 dark:text-amber-300">
+                                    Targets for {t.side}
+                                  </div>
+                                  <div className="space-y-1">
+                                    <div className="flex items-center justify-between gap-1">
+                                      <span className="text-slate-500 font-mono">SL:</span>
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        placeholder="SL Price"
+                                        value={editSlPrice}
+                                        onChange={(e) => setEditSlPrice(e.target.value)}
+                                        className="w-32 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[10px]"
+                                      />
+                                    </div>
+                                    <div className="flex items-center justify-between gap-1">
+                                      <span className="text-slate-500 font-mono">TP:</span>
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        placeholder="TP Price"
+                                        value={editTpPrice}
+                                        onChange={(e) => setEditTpPrice(e.target.value)}
+                                        className="w-32 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[10px]"
+                                      />
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center justify-end gap-1 pt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingTradeId(null)}
+                                      className="px-1.5 py-0.5 rounded border border-slate-200 text-slate-600 dark:text-slate-300 cursor-pointer text-[9.5px]"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        try {
+                                          const parsedSl = editSlPrice.trim() ? Number(editSlPrice) : null;
+                                          const parsedTp = editTpPrice.trim() ? Number(editTpPrice) : null;
+                                          await updateSimTradeTargets(t.id, {
+                                            stopLoss: parsedSl && parsedSl > 0 ? parsedSl : null,
+                                            takeProfit: parsedTp && parsedTp > 0 ? parsedTp : null,
+                                          });
+                                          setEditingTradeId(null);
+                                          onToast(`Updated targets`);
+                                        } catch (err: any) {
+                                          onToast(err?.message || 'Failed to save');
+                                        }
+                                      }}
+                                      className="px-2 py-0.5 rounded bg-blue-600 text-white font-semibold cursor-pointer text-[9.5px]"
+                                    >
+                                      Save
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
                             </div>
-                            <div className="flex items-center gap-1 shrink-0">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    await updateSimTradeTargets(t.id, { stopLoss: t.entryPrice });
-                                    onToast(`Moved SL to Break-Even (${fp(t.entryPrice)})`);
-                                  } catch (err: any) {
-                                    onToast(err?.message || 'Failed to update SL');
-                                  }
-                                }}
-                                title="Move SL to Break-Even"
-                                className="px-1.5 py-0.5 rounded border border-blue-500/40 text-[9.5px] font-mono font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 cursor-pointer"
-                              >
-                                BE
-                              </button>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    await closeSimTrade(t, lastClose, mtm.pnlUsd);
-                                    onToast(`Closed ${t.side} trade @ ${fp(lastClose)} (${formatSignedUsd(mtm.pnlUsd)})`);
-                                  } catch (err: any) {
-                                    onToast(err?.message || 'Failed to close trade');
-                                  }
-                                }}
-                                title="Close Trade"
-                                className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[9.5px] font-mono font-semibold cursor-pointer"
-                              >
-                                ✕
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -5262,7 +5450,13 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
           })()}
 
           {/* Top-Left Stacked HUD: Hovered OHLCV Strip + Benchmark Comparison */}
-          <div className="absolute top-2 left-16 z-20 flex flex-col items-start gap-1 pointer-events-none max-w-[calc(100%-15rem)]">
+          <div
+            className={`absolute top-2 z-20 flex flex-col items-start gap-1 pointer-events-none ${
+              settings.quickTradeOn !== false && candles.length > 0
+                ? 'left-[196px] max-w-[calc(100%-20.5rem)]'
+                : 'left-2 max-w-[calc(100%-9.5rem)]'
+            }`}
+          >
             {candles.length > 0 && activeBar && (
               <div className="hidden sm:inline-flex items-center gap-2 px-2 py-0.5 rounded-md bg-[var(--chart)]/85 backdrop-blur-xs border border-slate-200/60 dark:border-slate-800/70 font-mono text-[10.5px] tabular-nums text-slate-600 dark:text-slate-300 shadow-2xs truncate max-w-full">
                 <span className="text-slate-400">O</span>
@@ -5281,7 +5475,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                 <span className="text-slate-700 dark:text-slate-200">{fv(activeBar.v)}</span>
                 {hover && (
                   <span className="text-slate-400 hidden md:inline">
-                    · {fmtT(activeBar.t)}
+                    · {fmtT(activeBar.t, chartTz)}
                   </span>
                 )}
               </div>
@@ -5351,7 +5545,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                   {fp(ctxMenu.price)}
                 </span>
                 <span className="text-[10px] text-slate-400 truncate">
-                  {fmtT(ctxMenu.barTime)}
+                  {fmtT(ctxMenu.barTime, chartTz)}
                 </span>
               </div>
 
@@ -5428,6 +5622,71 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                   </button>
                 </>
               )}
+
+              {(() => {
+                const openTradesForChart = simTrades.filter(
+                  (t) => t.status === 'OPEN' && matchesChartSym(t.symbol, t.source)
+                );
+                if (openTradesForChart.length === 0) return null;
+                const pos = openTradesForChart[0];
+                return (
+                  <div className="border-t border-slate-100 dark:border-slate-800 pt-0.5 space-y-0.5">
+                    <div className="px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
+                      Active Position ({pos.side} {pos.leverage}×)
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await updateSimTradeTargets(pos.id, { stopLoss: ctxMenu.price });
+                          setCtxMenu(null);
+                          onToast(`Updated SL for ${pos.side} to ${fp(ctxMenu.price)}`);
+                        } catch (err: any) {
+                          onToast(err?.message || 'Failed to update SL');
+                        }
+                      }}
+                      className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-600 dark:text-rose-400 font-medium cursor-pointer text-left"
+                    >
+                      <Target className="w-3.5 h-3.5 shrink-0" />
+                      <span>Set Position SL @ {fp(ctxMenu.price)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await updateSimTradeTargets(pos.id, { takeProfit: ctxMenu.price });
+                          setCtxMenu(null);
+                          onToast(`Updated TP for ${pos.side} to ${fp(ctxMenu.price)}`);
+                        } catch (err: any) {
+                          onToast(err?.message || 'Failed to update TP');
+                        }
+                      }}
+                      className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400 font-medium cursor-pointer text-left"
+                    >
+                      <Target className="w-3.5 h-3.5 shrink-0" />
+                      <span>Set Position TP @ {fp(ctxMenu.price)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const liveC = candles[candles.length - 1]?.c ?? ctxMenu.price;
+                          const mtm = computeSimTradeMtm(pos, liveC, 84.5);
+                          await closeSimTrade(pos, liveC, mtm.pnlUsd);
+                          setCtxMenu(null);
+                          onToast(`Market closed ${pos.side} position @ ${fp(liveC)} (${formatSignedUsd(mtm.pnlUsd)})`);
+                        } catch (err: any) {
+                          onToast(err?.message || 'Failed to close position');
+                        }
+                      }}
+                      className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-600 dark:text-rose-400 font-medium cursor-pointer text-left"
+                    >
+                      <X className="w-3.5 h-3.5 shrink-0" />
+                      <span>Market Close Position</span>
+                    </button>
+                  </div>
+                );
+              })()}
 
               <div className="border-t border-slate-100 dark:border-slate-800 pt-0.5 space-y-0.5">
                 <button
@@ -5672,7 +5931,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                 {candles.length}/{totalCandlesCount ?? candles.length}
               </span>
               <span className="hidden md:inline text-slate-400">
-                · {fmtT(candles[candles.length - 1].t)}
+                · {fmtT(candles[candles.length - 1].t, chartTz)}
               </span>
             </div>
 
@@ -5875,7 +6134,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
             }}
           >
             <div className="font-mono text-[10px] text-slate-400">
-              {fmtT(candles[hover.i].t)}
+              {fmtT(candles[hover.i].t, chartTz)}
             </div>
             {hoverPatterns.map((p, idx) => (
               <div key={`${p.name}-${idx}`} className="space-y-0.5">

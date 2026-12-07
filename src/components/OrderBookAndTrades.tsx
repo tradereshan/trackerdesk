@@ -1,8 +1,31 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowUpDown,
+  Check,
+  Columns2,
+  Copy,
+  Layers,
+  Pause,
+  Play,
+  RotateCcw,
+  Zap,
+} from 'lucide-react';
 import { OrderBookGrouped, OrderBookRaw, RecentTradeRow, SymbolSource } from '../types';
 import { MK, binanceRest } from '../services/marketApi';
 import { formatObStatus, groupOrderBook } from '../services/orderBookUtils';
-import { fp, istStamp, niceStep, qtyFmt, readStorageJson, tickFmt, usdCompact, writeStorageJson } from '../utils/format';
+import {
+  fp,
+  istStamp,
+  niceStep,
+  qtyFmt,
+  readStorageJson,
+  readStorageString,
+  tickFmt,
+  usdCompact,
+  writeStorageJson,
+  writeStorageString,
+} from '../utils/format';
+import { cachedFetchJson } from '../utils/networkCache';
 
 const OB_STEPS = [0.01, 0.1, 1, 5, 10, 25, 50, 100, 250, 500, 1000];
 const OB_STEPS_KEY = 'trackerdesk-ob-steps-v1';
@@ -28,6 +51,8 @@ interface OrderBookPanelProps {
   lastPrice: number | null;
   active: boolean;
   onGroupedChange: (grouped: OrderBookGrouped | null) => void;
+  onSelectPrice?: (price: number) => void;
+  className?: string;
 }
 
 export const OrderBookPanel: React.FC<OrderBookPanelProps> = ({
@@ -37,6 +62,8 @@ export const OrderBookPanel: React.FC<OrderBookPanelProps> = ({
   lastPrice,
   active,
   onGroupedChange,
+  onSelectPrice,
+  className = '',
 }) => {
   const [obStep, setObStep] = useState<number>(
     () => readSavedObStep(sym) ?? (sym === 'BTCUSDT' ? 25 : 1)
@@ -46,6 +73,12 @@ export const OrderBookPanel: React.FC<OrderBookPanelProps> = ({
     const v = Number(sv?.obMin);
     return sv && Number.isFinite(v) && v >= 0 ? v : 0.1;
   });
+  const [layoutMode, setLayoutMode] = useState<'split' | 'ladder'>(() => {
+    const s = readStorageString('trackerdesk-ob-layout-v1', 'split');
+    return s === 'ladder' ? 'ladder' : 'split';
+  });
+  const [showDepthCanvas, setShowDepthCanvas] = useState(true);
+  const [copiedPrice, setCopiedPrice] = useState<number | null>(null);
   const [status, setStatus] = useState('Order book initializing…');
   const [book, setBook] = useState<OrderBookRaw | null>(null);
   const [obAt, setObAt] = useState<number>(0);
@@ -624,21 +657,104 @@ export const OrderBookPanel: React.FC<OrderBookPanelProps> = ({
   const spread = bestBid && bestAsk ? bestAsk - bestBid : 0;
   const spreadBps = midPrice && midPrice > 0 ? (spread / midPrice) * 10000 : 0;
 
+  const handlePriceClick = (price: number) => {
+    try {
+      navigator.clipboard?.writeText(String(price));
+      setCopiedPrice(price);
+      setTimeout(() => setCopiedPrice((prev) => (prev === price ? null : prev)), 1500);
+    } catch {
+      // ignore
+    }
+    if (onSelectPrice) onSelectPrice(price);
+  };
+
+  const handleToggleLayout = (mode: 'split' | 'ladder') => {
+    setLayoutMode(mode);
+    writeStorageString('trackerdesk-ob-layout-v1', mode);
+  };
+
+  // Wall distance metrics relative to mid price
+  const bidWallDistPct =
+    grouped?.maxBid && midPrice && midPrice > 0
+      ? (((grouped.maxBid.p - midPrice) / midPrice) * 100).toFixed(2)
+      : null;
+  const askWallDistPct =
+    grouped?.maxAsk && midPrice && midPrice > 0
+      ? (((grouped.maxAsk.p - midPrice) / midPrice) * 100).toFixed(2)
+      : null;
+
   return (
-    <section className="td-card p-4 space-y-3">
+    <section className={`td-card p-4 space-y-3 ${className}`}>
       {/* Header + Grouping Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Order Book &amp; ±2% Depth ({sym})
-          </h3>
+          <div className="flex items-center gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Order Book &amp; ±2% Depth ({sym})
+            </h3>
+            {copiedPrice != null && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-600/15 text-blue-600 dark:text-blue-400 border border-blue-500/30">
+                <Check className="w-3 h-3" /> Copied {fp(copiedPrice)}
+              </span>
+            )}
+          </div>
           <p className="text-[11px] font-mono text-slate-400">
             {status}
-            {obAt ? ` · ${istStamp(obAt)}` : ''}
+            {obAt ? ` · ${istStamp(obAt)}` : ''} · Click any price to copy/trade
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          {/* Layout Mode Toggle (Split vs Vertical Ladder) */}
+          <div
+            className="inline-flex rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-0.5 text-[11px] font-mono"
+            role="group"
+            aria-label="Order book layout mode"
+          >
+            <button
+              type="button"
+              onClick={() => handleToggleLayout('split')}
+              title="Side-by-side Bids and Asks"
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                layoutMode === 'split'
+                  ? 'bg-blue-600 text-white font-bold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              <Columns2 className="w-3 h-3" />
+              <span>Split</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleToggleLayout('ladder')}
+              title="Vertical continuous depth ladder"
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                layoutMode === 'ladder'
+                  ? 'bg-blue-600 text-white font-bold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              <ArrowUpDown className="w-3 h-3" />
+              <span>Ladder</span>
+            </button>
+          </div>
+
+          {/* Toggle Depth Canvas */}
+          <button
+            type="button"
+            onClick={() => setShowDepthCanvas((v) => !v)}
+            title={showDepthCanvas ? 'Hide depth curve chart' : 'Show depth curve chart'}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-mono transition-colors cursor-pointer ${
+              showDepthCanvas
+                ? 'border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <Layers className="w-3 h-3" />
+            <span className="hidden sm:inline">Depth Chart</span>
+          </button>
+
+          {/* Quick Step Buttons */}
           <div
             className="hidden sm:inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-0.5 text-[11px] font-mono"
             role="group"
@@ -700,9 +816,14 @@ export const OrderBookPanel: React.FC<OrderBookPanelProps> = ({
       {/* Top-of-Book KPI Strip */}
       {grouped && (
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs font-mono tabular-nums">
-          <div>
-            <div className="font-sans text-[10px] uppercase tracking-wider text-slate-400">
-              Best Bid
+          <div
+            onClick={() => bestBid != null && handlePriceClick(bestBid)}
+            className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900/50 p-1 rounded transition-colors"
+            title="Click to copy best bid"
+          >
+            <div className="font-sans text-[10px] uppercase tracking-wider text-slate-400 flex items-center justify-between">
+              <span>Best Bid</span>
+              <Copy className="w-2.5 h-2.5 opacity-40" />
             </div>
             <div className="font-bold text-emerald-600 dark:text-emerald-400">
               {bestBid != null ? fpx(bestBid) : '—'}
@@ -719,25 +840,48 @@ export const OrderBookPanel: React.FC<OrderBookPanelProps> = ({
               </span>
             </div>
           </div>
-          <div>
-            <div className="font-sans text-[10px] uppercase tracking-wider text-slate-400">
-              Best Ask
+          <div
+            onClick={() => bestAsk != null && handlePriceClick(bestAsk)}
+            className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900/50 p-1 rounded transition-colors"
+            title="Click to copy best ask"
+          >
+            <div className="font-sans text-[10px] uppercase tracking-wider text-slate-400 flex items-center justify-between">
+              <span>Best Ask</span>
+              <Copy className="w-2.5 h-2.5 opacity-40" />
             </div>
             <div className="font-bold text-rose-600 dark:text-rose-400">
               {bestAsk != null ? fpx(bestAsk) : '—'}
             </div>
           </div>
-          <div>
-            <div className="font-sans text-[10px] uppercase tracking-wider text-slate-400">
-              Peak Bid Wall
+          <div
+            onClick={() => grouped.maxBid && handlePriceClick(grouped.maxBid.p)}
+            className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900/50 p-1 rounded transition-colors"
+            title="Click to copy peak bid wall price"
+          >
+            <div className="font-sans text-[10px] uppercase tracking-wider text-slate-400 flex items-center justify-between">
+              <span>Peak Bid Wall</span>
+              {bidWallDistPct != null && (
+                <span className="text-emerald-600 dark:text-emerald-400 font-mono text-[9px]">
+                  {bidWallDistPct}%
+                </span>
+              )}
             </div>
             <div className="font-semibold text-emerald-600 dark:text-emerald-400 truncate">
               {grouped.maxBid ? `${fpx(grouped.maxBid.p)} (${fq(grouped.maxBid.q)})` : '—'}
             </div>
           </div>
-          <div>
-            <div className="font-sans text-[10px] uppercase tracking-wider text-slate-400">
-              Peak Ask Wall
+          <div
+            onClick={() => grouped.maxAsk && handlePriceClick(grouped.maxAsk.p)}
+            className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900/50 p-1 rounded transition-colors"
+            title="Click to copy peak ask wall price"
+          >
+            <div className="font-sans text-[10px] uppercase tracking-wider text-slate-400 flex items-center justify-between">
+              <span>Peak Ask Wall</span>
+              {askWallDistPct != null && (
+                <span className="text-rose-600 dark:text-rose-400 font-mono text-[9px]">
+                  +{askWallDistPct}%
+                </span>
+              )}
             </div>
             <div className="font-semibold text-rose-600 dark:text-rose-400 truncate">
               {grouped.maxAsk ? `${fpx(grouped.maxAsk.p)} (${fq(grouped.maxAsk.q)})` : '—'}
@@ -746,140 +890,297 @@ export const OrderBookPanel: React.FC<OrderBookPanelProps> = ({
         </div>
       )}
 
-      {/* Side-by-Side Desktop Layout: Cumulative Depth Curve (Left) + Bid/Ask Ladders (Right) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5 items-stretch">
-        <div className="xl:col-span-5 min-w-0 overflow-hidden rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/30 p-2 flex flex-col justify-between">
-          <div className="relative w-full h-[260px] xl:h-[304px] overflow-hidden">
-            <canvas ref={depthCanvasRef} className="block w-full h-full" />
+      {/* Main Order Book Container */}
+      <div
+        className={`grid grid-cols-1 ${
+          showDepthCanvas ? 'xl:grid-cols-12' : 'xl:grid-cols-1'
+        } gap-3.5 items-stretch`}
+      >
+        {/* Cumulative Depth Curve (Left) */}
+        {showDepthCanvas && (
+          <div className="xl:col-span-5 min-w-0 overflow-hidden rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/30 p-2 flex flex-col justify-between">
+            <div className="relative w-full h-[260px] xl:h-[330px] overflow-hidden">
+              <canvas ref={depthCanvasRef} className="block w-full h-full" />
+            </div>
+            <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 pt-1 px-1">
+              <span>Near step: {obStep}</span>
+              <span>Far step: {obStep * 10}</span>
+            </div>
           </div>
-          <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 pt-1 px-1">
-            <span>Near step: {obStep}</span>
-            <span>Far step: {obStep * 10}</span>
-          </div>
-        </div>
+        )}
 
         {grouped ? (
-          <div className="xl:col-span-7 min-w-0 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {/* Bids */}
-            <div className="min-w-0 h-[290px] xl:h-[330px] overflow-y-auto border border-slate-200/70 dark:border-slate-800 rounded-lg">
-              <table className="w-full table-fixed text-xs font-mono tabular-nums">
-                <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-slate-500 border-b border-slate-200 dark:border-slate-800">
-                  <tr>
-                    <th className="py-1.5 px-2.5 text-right">Bid qty</th>
-                    <th className="py-1.5 px-2.5 text-right text-emerald-600 dark:text-emerald-400">
-                      Bid price
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100/70 dark:divide-slate-800/40">
-                  {(() => {
-                    let cum = 0;
-                    return bids
-                      .map((x, i) => {
-                        cum += x.q;
-                        return { x, cum, i };
-                      })
-                      .filter((o) => o.i < 10 || o.x.q >= obMin)
-                      .map(({ x, cum: cVal }) => {
-                        const w = ((cVal / maxCum) * 100).toFixed(1);
-                        const isMax = x === grouped.maxBid;
-                        return (
-                          <tr
-                            key={x.p}
-                            style={{
-                              background: `linear-gradient(to left, rgba(16,185,129,${
-                                isMax ? 0.34 : 0.14
-                              }) ${w}%, transparent ${w}%)`,
-                            }}
-                          >
-                            <td
-                              className={`py-1 px-2.5 text-right ${
-                                isMax ? 'font-bold text-slate-900 dark:text-white' : ''
-                              }`}
-                            >
-                              {isMax && (
-                                <span className="mr-1.5 text-[9px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                                  Wall
-                                </span>
-                              )}
-                              {fq(x.q)}
-                            </td>
-                            <td
-                              className={`py-1 px-2.5 text-right text-emerald-600 dark:text-emerald-400 ${
-                                isMax ? 'font-bold' : ''
-                              }`}
-                            >
-                              {fpx(x.p)}
-                            </td>
-                          </tr>
-                        );
-                      });
-                  })()}
-                </tbody>
-              </table>
-            </div>
+          <div className={`${showDepthCanvas ? 'xl:col-span-7' : 'w-full'} min-w-0`}>
+            {layoutMode === 'split' ? (
+              /* Split Layout: Bids on left, Asks on right */
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {/* Bids */}
+                <div className="min-w-0 h-[300px] xl:h-[330px] overflow-y-auto border border-slate-200/70 dark:border-slate-800 rounded-lg">
+                  <table className="w-full table-fixed text-xs font-mono tabular-nums">
+                    <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th className="py-1.5 px-2 text-right">Total ($)</th>
+                        <th className="py-1.5 px-2 text-right">Bid qty</th>
+                        <th className="py-1.5 px-2 text-right text-emerald-600 dark:text-emerald-400">
+                          Bid price
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100/70 dark:divide-slate-800/40">
+                      {(() => {
+                        let cum = 0;
+                        return bids
+                          .map((x, i) => {
+                            cum += x.q;
+                            return { x, cum, i };
+                          })
+                          .filter((o) => o.i < 10 || o.x.q >= obMin)
+                          .map(({ x, cum: cVal }) => {
+                            const w = ((cVal / maxCum) * 100).toFixed(1);
+                            const isMax = x === grouped.maxBid;
+                            const isCopied = copiedPrice === x.p;
+                            return (
+                              <tr
+                                key={x.p}
+                                onClick={() => handlePriceClick(x.p)}
+                                title="Click to copy bid price"
+                                className="cursor-pointer transition-colors hover:brightness-105"
+                                style={{
+                                  background: `linear-gradient(to left, rgba(16,185,129,${
+                                    isMax ? 0.36 : 0.16
+                                  }) ${w}%, transparent ${w}%)`,
+                                }}
+                              >
+                                <td className="py-1 px-2 text-right text-slate-400 text-[11px]">
+                                  {usdCompact(x.p * x.q)}
+                                </td>
+                                <td
+                                  className={`py-1 px-2 text-right ${
+                                    isMax ? 'font-bold text-slate-900 dark:text-white' : ''
+                                  }`}
+                                >
+                                  {isMax && (
+                                    <span className="mr-1 text-[9px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                                      Wall
+                                    </span>
+                                  )}
+                                  {fq(x.q)}
+                                </td>
+                                <td
+                                  className={`py-1 px-2 text-right font-semibold text-emerald-600 dark:text-emerald-400 ${
+                                    isCopied ? 'bg-blue-600/20 text-blue-500' : ''
+                                  }`}
+                                >
+                                  {fpx(x.p)}
+                                </td>
+                              </tr>
+                            );
+                          });
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
 
-            {/* Asks */}
-            <div className="min-w-0 h-[290px] xl:h-[330px] overflow-y-auto border border-slate-200/70 dark:border-slate-800 rounded-lg">
-              <table className="w-full table-fixed text-xs font-mono tabular-nums">
-                <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-slate-500 border-b border-slate-200 dark:border-slate-800">
-                  <tr>
-                    <th className="py-1.5 px-2.5 text-left text-rose-600 dark:text-rose-400">
-                      Ask price
-                    </th>
-                    <th className="py-1.5 px-2.5 text-right">Ask qty</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100/70 dark:divide-slate-800/40">
-                  {(() => {
-                    let cum = 0;
-                    return asks
-                      .map((x, i) => {
-                        cum += x.q;
-                        return { x, cum, i };
-                      })
-                      .filter((o) => o.i < 10 || o.x.q >= obMin)
-                      .map(({ x, cum: cVal }) => {
+                {/* Asks */}
+                <div className="min-w-0 h-[300px] xl:h-[330px] overflow-y-auto border border-slate-200/70 dark:border-slate-800 rounded-lg">
+                  <table className="w-full table-fixed text-xs font-mono tabular-nums">
+                    <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th className="py-1.5 px-2 text-left text-rose-600 dark:text-rose-400">
+                          Ask price
+                        </th>
+                        <th className="py-1.5 px-2 text-right">Ask qty</th>
+                        <th className="py-1.5 px-2 text-right">Total ($)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100/70 dark:divide-slate-800/40">
+                      {(() => {
+                        let cum = 0;
+                        return asks
+                          .map((x, i) => {
+                            cum += x.q;
+                            return { x, cum, i };
+                          })
+                          .filter((o) => o.i < 10 || o.x.q >= obMin)
+                          .map(({ x, cum: cVal }) => {
+                            const w = ((cVal / maxCum) * 100).toFixed(1);
+                            const isMax = x === grouped.maxAsk;
+                            const isCopied = copiedPrice === x.p;
+                            return (
+                              <tr
+                                key={x.p}
+                                onClick={() => handlePriceClick(x.p)}
+                                title="Click to copy ask price"
+                                className="cursor-pointer transition-colors hover:brightness-105"
+                                style={{
+                                  background: `linear-gradient(to right, rgba(244,63,94,${
+                                    isMax ? 0.36 : 0.16
+                                  }) ${w}%, transparent ${w}%)`,
+                                }}
+                              >
+                                <td
+                                  className={`py-1 px-2 text-left font-semibold text-rose-600 dark:text-rose-400 ${
+                                    isCopied ? 'bg-blue-600/20 text-blue-500' : ''
+                                  }`}
+                                >
+                                  {fpx(x.p)}
+                                </td>
+                                <td
+                                  className={`py-1 px-2 text-right ${
+                                    isMax ? 'font-bold text-slate-900 dark:text-white' : ''
+                                  }`}
+                                >
+                                  {isMax && (
+                                    <span className="mr-1 text-[9px] uppercase tracking-wider text-rose-600 dark:text-rose-400">
+                                      Wall
+                                    </span>
+                                  )}
+                                  {fq(x.q)}
+                                </td>
+                                <td className="py-1 px-2 text-right text-slate-400 text-[11px]">
+                                  {usdCompact(x.p * x.q)}
+                                </td>
+                              </tr>
+                            );
+                          });
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              /* Ladder Layout: Unified Vertical Continuous Order Book */
+              <div className="min-w-0 h-[300px] xl:h-[330px] overflow-y-auto border border-slate-200/70 dark:border-slate-800 rounded-lg">
+                <table className="w-full table-fixed text-xs font-mono tabular-nums">
+                  <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="py-1.5 px-2.5 text-left">Side &amp; Price</th>
+                      <th className="py-1.5 px-2.5 text-right">Size</th>
+                      <th className="py-1.5 px-2.5 text-right">Notional</th>
+                      <th className="py-1.5 px-2.5 text-right">Depth</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100/70 dark:divide-slate-800/40">
+                    {/* Asks displayed descending to spread touch */}
+                    {(() => {
+                      let cum = 0;
+                      const askList = asks
+                        .slice(0, 30)
+                        .map((x) => {
+                          cum += x.q;
+                          return { x, cum };
+                        })
+                        .reverse();
+
+                      return askList.map(({ x, cum: cVal }) => {
                         const w = ((cVal / maxCum) * 100).toFixed(1);
                         const isMax = x === grouped.maxAsk;
+                        const isCopied = copiedPrice === x.p;
                         return (
                           <tr
-                            key={x.p}
+                            key={`ask-${x.p}`}
+                            onClick={() => handlePriceClick(x.p)}
+                            title="Click to copy ask price"
+                            className="cursor-pointer transition-colors hover:brightness-105"
                             style={{
                               background: `linear-gradient(to right, rgba(244,63,94,${
-                                isMax ? 0.34 : 0.14
+                                isMax ? 0.36 : 0.16
                               }) ${w}%, transparent ${w}%)`,
                             }}
                           >
                             <td
-                              className={`py-1 px-2.5 text-left text-rose-600 dark:text-rose-400 ${
-                                isMax ? 'font-bold' : ''
+                              className={`py-1 px-2.5 text-left font-semibold text-rose-600 dark:text-rose-400 ${
+                                isCopied ? 'bg-blue-600/20 text-blue-500' : ''
                               }`}
                             >
+                              <span className="mr-1.5 text-[10px] text-rose-500/80">ASK</span>
                               {fpx(x.p)}
-                            </td>
-                            <td
-                              className={`py-1 px-2.5 text-right ${
-                                isMax ? 'font-bold text-slate-900 dark:text-white' : ''
-                              }`}
-                            >
                               {isMax && (
-                                <span className="mr-1.5 text-[9px] uppercase tracking-wider text-rose-600 dark:text-rose-400">
+                                <span className="ml-1.5 text-[9px] uppercase tracking-wider px-1 py-0.5 rounded bg-rose-500/20 text-rose-600 dark:text-rose-300">
                                   Wall
                                 </span>
                               )}
-                              {fq(x.q)}
+                            </td>
+                            <td className="py-1 px-2.5 text-right font-medium">{fq(x.q)}</td>
+                            <td className="py-1 px-2.5 text-right text-slate-500">
+                              {usdCompact(x.p * x.q)}
+                            </td>
+                            <td className="py-1 px-2.5 text-right text-slate-400 text-[11px]">
+                              {w}%
                             </td>
                           </tr>
                         );
                       });
-                  })()}
-                </tbody>
-              </table>
-            </div>
+                    })()}
+
+                    {/* Middle: Live Spread Banner */}
+                    <tr className="bg-slate-100/80 dark:bg-slate-800/80 border-y-2 border-slate-300 dark:border-slate-700 font-semibold">
+                      <td colSpan={2} className="py-1.5 px-2.5 text-left text-slate-800 dark:text-slate-100">
+                        Spread: {fp(spread)}{' '}
+                        <span className="font-normal text-[11px] text-slate-400">
+                          ({spreadBps.toFixed(2)} bps)
+                        </span>
+                      </td>
+                      <td colSpan={2} className="py-1.5 px-2.5 text-right text-slate-600 dark:text-slate-300">
+                        Mid: {midPrice ? fp(midPrice) : '—'}
+                      </td>
+                    </tr>
+
+                    {/* Bids descending from spread touch */}
+                    {(() => {
+                      let cum = 0;
+                      return bids.slice(0, 30).map((x) => {
+                        cum += x.q;
+                        const w = ((cum / maxCum) * 100).toFixed(1);
+                        const isMax = x === grouped.maxBid;
+                        const isCopied = copiedPrice === x.p;
+                        return (
+                          <tr
+                            key={`bid-${x.p}`}
+                            onClick={() => handlePriceClick(x.p)}
+                            title="Click to copy bid price"
+                            className="cursor-pointer transition-colors hover:brightness-105"
+                            style={{
+                              background: `linear-gradient(to right, rgba(16,185,129,${
+                                isMax ? 0.36 : 0.16
+                              }) ${w}%, transparent ${w}%)`,
+                            }}
+                          >
+                            <td
+                              className={`py-1 px-2.5 text-left font-semibold text-emerald-600 dark:text-emerald-400 ${
+                                isCopied ? 'bg-blue-600/20 text-blue-500' : ''
+                              }`}
+                            >
+                              <span className="mr-1.5 text-[10px] text-emerald-500/80">BID</span>
+                              {fpx(x.p)}
+                              {isMax && (
+                                <span className="ml-1.5 text-[9px] uppercase tracking-wider px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-600 dark:text-emerald-300">
+                                  Wall
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-1 px-2.5 text-right font-medium">{fq(x.q)}</td>
+                            <td className="py-1 px-2.5 text-right text-slate-500">
+                              {usdCompact(x.p * x.q)}
+                            </td>
+                            <td className="py-1 px-2.5 text-right text-slate-400 text-[11px]">
+                              {w}%
+                            </td>
+                          </tr>
+                        );
+                      });
+                    })()}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         ) : (
-          <div className="xl:col-span-7 flex items-center justify-center h-[290px] xl:h-[330px] border border-dashed border-slate-200 dark:border-slate-800 rounded-lg text-xs text-slate-400">
+          <div
+            className={`${
+              showDepthCanvas ? 'xl:col-span-7' : 'w-full'
+            } flex items-center justify-center h-[300px] xl:h-[330px] border border-dashed border-slate-200 dark:border-slate-800 rounded-lg text-xs text-slate-400`}
+          >
             Waiting for grouped order book levels…
           </div>
         )}
@@ -1007,6 +1308,9 @@ interface TradesAndWhalesProps {
   market: 'spot' | 'fut';
   active: boolean;
   onSelectSymbol?: (sym: string, src: SymbolSource) => void;
+  onSelectPrice?: (price: number) => void;
+  viewMode?: 'both' | 'trades' | 'whales';
+  className?: string;
 }
 
 export const TradesAndWhalesPanel: React.FC<TradesAndWhalesProps> = ({
@@ -1015,9 +1319,18 @@ export const TradesAndWhalesPanel: React.FC<TradesAndWhalesProps> = ({
   market,
   active,
   onSelectSymbol,
+  onSelectPrice,
+  viewMode = 'both',
+  className = '',
 }) => {
   const [recentTrades, setRecentTrades] = useState<RecentTradeRow[]>([]);
   const [whales, setWhales] = useState<RecentTradeRow[]>([]);
+  const [isPaused, setIsPaused] = useState(false);
+  const pausedBufferRef = useRef<RecentTradeRow[]>([]);
+  const isPausedRef = useRef(false);
+  isPausedRef.current = isPaused;
+  const [copiedPrice, setCopiedPrice] = useState<number | null>(null);
+
   const [trMode, setTrMode] = useState<'all' | 'whales'>(() => {
     const sv = readStorageJson<Record<string, unknown> | null>(TW_PREFS_KEY, null);
     return sv?.trMode === 'whales' ? 'whales' : 'all';
@@ -1075,6 +1388,10 @@ export const TradesAndWhalesPanel: React.FC<TradesAndWhalesProps> = ({
       if (!alive || !pendingTrades.length) return;
       const batch = pendingTrades.splice(0, pendingTrades.length);
       batch.reverse();
+      if (isPausedRef.current) {
+        pausedBufferRef.current = [...batch, ...pausedBufferRef.current].slice(0, 200);
+        return;
+      }
       setRecentTrades((prev) => [...batch, ...prev].slice(0, 150));
     };
 
@@ -1190,9 +1507,13 @@ export const TradesAndWhalesPanel: React.FC<TradesAndWhalesProps> = ({
       if (!force && document.hidden) return;
       if (!force && Date.now() - lastServerWhaleAt < 10_000) return;
       try {
-        const res = await fetch('/api/crypto-whales?minUsd=10000');
-        if (!res.ok) return;
-        const json = await res.json();
+        const json = await cachedFetchJson<{
+          whales?: RecentTradeRow[];
+          sources?: Record<string, { ok?: boolean; count?: number }>;
+        }>('/api/crypto-whales?minUsd=10000', {
+          ttlMs: 12_000,
+          force: false,
+        });
         if (!alive) return;
         lastServerWhaleAt = Date.now();
         if (Array.isArray(json.whales) && json.whales.length) {
@@ -1522,235 +1843,479 @@ export const TradesAndWhalesPanel: React.FC<TradesAndWhalesProps> = ({
     (ex) => exStates[ex]?.startsWith('LIVE') || exStates[ex]?.startsWith('REST OK')
   ).length;
 
+  const handleTogglePause = () => {
+    if (isPaused) {
+      if (pausedBufferRef.current.length > 0) {
+        setRecentTrades((prev) => [...pausedBufferRef.current, ...prev].slice(0, 150));
+        pausedBufferRef.current = [];
+      }
+      setIsPaused(false);
+    } else {
+      setIsPaused(true);
+    }
+  };
+
+  const handlePriceClick = (price: number) => {
+    try {
+      navigator.clipboard?.writeText(String(price));
+      setCopiedPrice(price);
+      setTimeout(() => setCopiedPrice((prev) => (prev === price ? null : prev)), 1500);
+    } catch {
+      // ignore
+    }
+    if (onSelectPrice) onSelectPrice(price);
+  };
+
+  // Trade speed and aggression calculations
+  const tradeStats = useMemo(() => {
+    if (recentTrades.length < 2) return { pace: 0, buyPct: 50, netVol: 0 };
+    const latestTime = recentTrades[0].t;
+    const oldestTime = recentTrades[recentTrades.length - 1].t;
+    const spanSec = Math.max(1, (latestTime - oldestTime) / 1000);
+    const pace = Number((recentTrades.length / spanSec).toFixed(1));
+    let buyVol = 0;
+    let sellVol = 0;
+    for (const r of recentTrades) {
+      const usd = r.p * r.q;
+      if (r.buy) buyVol += usd;
+      else sellVol += usd;
+    }
+    const totalVol = buyVol + sellVol;
+    const buyPct = totalVol > 0 ? (buyVol / totalVol) * 100 : 50;
+    const netVol = buyVol - sellVol;
+    return { pace, buyPct, netVol };
+  }, [recentTrades]);
+
+  // Whale net flow calculations across visible filtered prints
+  const whaleStats = useMemo(() => {
+    let buySum = 0;
+    let sellSum = 0;
+    for (const r of shownWhales) {
+      const usd = r.p * r.q;
+      if (r.buy) buySum += usd;
+      else sellSum += usd;
+    }
+    const net = buySum - sellSum;
+    const total = buySum + sellSum;
+    const buyPct = total > 0 ? (buySum / total) * 100 : 50;
+    return { net, total, buyPct };
+  }, [shownWhales]);
+
+  const showRecentTrades = viewMode === 'both' || viewMode === 'trades';
+  const showWhaleOrders = viewMode === 'both' || viewMode === 'whales';
+
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-      {/* Left: Selected Pair Recent Trades (Guaranteed >= 10 visible scrolling rows) */}
-      <section className="xl:col-span-5 td-card p-4 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Recent trades ({tradeSym})
-            </h3>
-            <p className="text-[11px] font-mono text-slate-400">
-              {liveStatus} · {shownTrades.length} rows
-            </p>
-          </div>
-          <div className="flex items-center gap-1.5 text-xs">
-            <select
-              value={trMode}
-              onChange={(e) => setTrMode(e.target.value as 'all' | 'whales')}
-              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900"
-            >
-              <option value="all">All trades</option>
-              <option value="whales">Large only</option>
-            </select>
-            {trMode === 'whales' && (
-              <input
-                type="number"
-                value={trMin}
-                step={5000}
-                onChange={(e) => setTrMin(Number(e.target.value) || 0)}
-                className="w-24 px-2 py-1 font-mono rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900"
-              />
-            )}
-          </div>
-        </div>
-        <div className="h-[380px] min-h-[360px] overflow-y-auto rounded-lg border border-slate-200/70 dark:border-slate-800/80">
-          <table className="w-full text-xs font-mono tabular-nums">
-            <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-slate-500 border-b border-slate-200 dark:border-slate-800">
-              <tr>
-                <th className="py-1.5 px-2 text-left">Time</th>
-                <th className="py-1.5 px-2 text-right">Price</th>
-                <th className="py-1.5 px-2 text-right">Qty</th>
-                <th className="py-1.5 px-2 text-right">USD</th>
-                <th className="py-1.5 px-2 text-right">Side</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-              {shownTrades.slice(0, 120).map((r, idx) => (
-                <tr key={`${r.id}-${idx}`} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                  <td className="py-1.5 px-2 text-slate-500 whitespace-nowrap">{istStamp(r.t)}</td>
-                  <td className="py-1.5 px-2 text-right whitespace-nowrap">{tickFmt(r.p)}</td>
-                  <td className="py-1.5 px-2 text-right whitespace-nowrap">{qtyFmt(r.q)}</td>
-                  <td className="py-1.5 px-2 text-right whitespace-nowrap">{usdCompact(r.p * r.q)}</td>
-                  <td
-                    className={`py-1.5 px-2 text-right font-semibold whitespace-nowrap ${
-                      r.buy
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400'
-                    }`}
-                  >
-                    {r.buy ? 'Buy' : 'Sell'}
-                  </td>
-                </tr>
-              ))}
-              {!shownTrades.length && (
-                <tr>
-                  <td colSpan={5} className="py-10 text-center text-slate-400">
-                    Waiting for trades…
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {/* Right: Independent Multi-Exchange Crypto Whale Orders */}
-      <section className="xl:col-span-7 td-card p-4 space-y-2.5">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <div className="flex flex-wrap items-baseline gap-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Multi-Exchange Crypto Whale Orders
-              </h3>
-              <span className="text-[11px] font-mono font-semibold text-blue-600 dark:text-blue-400">
-                {activeSourceCount}/5 Sources · Market-Wide
-              </span>
+    <div
+      className={`grid grid-cols-1 ${
+        viewMode === 'both' ? 'xl:grid-cols-12' : 'xl:grid-cols-1'
+      } gap-4 ${className}`}
+    >
+      {/* SECTION 1: Selected Pair Recent Trades */}
+      {showRecentTrades && (
+        <section
+          className={`${
+            viewMode === 'both' ? 'xl:col-span-5' : 'w-full'
+          } td-card p-4 space-y-2.5 min-w-0`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Recent trades ({tradeSym})
+                </h3>
+                {isPaused && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 animate-pulse">
+                    <Pause className="w-2.5 h-2.5" /> PAUSED ({pausedBufferRef.current.length} queued)
+                  </span>
+                )}
+                {copiedPrice != null && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-600/15 text-blue-600 dark:text-blue-400 border border-blue-500/30">
+                    <Check className="w-2.5 h-2.5" /> {fp(copiedPrice)}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400 mt-0.5">
+                <span>{liveStatus}</span>
+                <span>·</span>
+                <span className="text-slate-700 dark:text-slate-200 font-semibold">
+                  ⚡ {tradeStats.pace}/s
+                </span>
+                <span>·</span>
+                <span
+                  className={
+                    tradeStats.buyPct >= 50
+                      ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                      : 'text-rose-600 dark:text-rose-400 font-semibold'
+                  }
+                >
+                  {tradeStats.buyPct.toFixed(0)}% Buy
+                </span>
+                <span>·</span>
+                <span
+                  className={
+                    tradeStats.netVol >= 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }
+                >
+                  Net {tradeStats.netVol >= 0 ? '+' : ''}
+                  {usdCompact(tradeStats.netVol)}
+                </span>
+              </div>
             </div>
-            <p className="text-[11px] font-mono text-slate-400 mt-0.5">
-              Independent of selected coin · Excludes stablecoins (~$1 pegs) · Binance Spot/Fut, OKX, Bybit & Coinbase
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <select
-              value={exFilter}
-              onChange={(e) => setExFilter(e.target.value as 'ALL' | WhaleExchange)}
-              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900"
-              title="Filter whale orders by exchange source"
-            >
-              <option value="ALL">All Sources ({WHALE_EXCHANGES.length})</option>
-              {WHALE_EXCHANGES.map((ex) => (
-                <option key={ex} value={ex}>
-                  {ex}
-                </option>
-              ))}
-            </select>
-            <input
-              type="text"
-              placeholder="Coin (all)"
-              value={pairFilter}
-              onChange={(e) => setPairFilter(e.target.value)}
-              className="w-20 px-2 py-1 font-mono uppercase rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900"
-              title="Optional filter by coin ticker (e.g. BTC, ETH, SOL)"
-            />
-            <select
-              value={WHALE_PRESETS.includes(whMin) ? String(whMin) : 'custom'}
-              onChange={(e) => {
-                if (e.target.value !== 'custom') setWhMin(Number(e.target.value));
-              }}
-              className="px-2 py-1 font-mono rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900"
-            >
-              {WHALE_PRESETS.map((v) => (
-                <option key={v} value={v}>
-                  ≥ {usdCompact(v)}
-                </option>
-              ))}
-              {!WHALE_PRESETS.includes(whMin) && <option value="custom">Custom</option>}
-            </select>
-            <input
-              type="number"
-              step={10000}
-              min={10000}
-              value={whMin}
-              onChange={(e) => setWhMin(Math.max(0, Number(e.target.value) || 0))}
-              className="w-24 px-2 py-1 font-mono rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900"
-              title="Minimum USD notional threshold"
-            />
-          </div>
-        </div>
 
-        {/* Multi-source live telemetry strip */}
-        <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
-          {WHALE_EXCHANGES.map((ex) => {
-            const st = exStates[ex] || 'Syncing…';
-            const isOk = st.startsWith('LIVE') || st.startsWith('REST OK');
-            const selected = exFilter === ex;
-            return (
+            <div className="flex items-center gap-1.5 text-xs">
+              {/* Pause / Resume Button */}
               <button
-                key={ex}
                 type="button"
-                onClick={() => setExFilter(selected ? 'ALL' : ex)}
-                className={`px-2 py-0.5 rounded border transition-colors cursor-pointer ${
-                  selected
-                    ? 'ring-1 ring-blue-500 ' + (EX_BADGE_CLS[ex] || '')
-                    : isOk
-                    ? EX_BADGE_CLS[ex] || ''
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700'
+                onClick={handleTogglePause}
+                title={isPaused ? 'Resume live trade stream' : 'Pause trade stream to inspect'}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                  isPaused
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300 font-bold'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
-                {ex}: {st}
+                {isPaused ? <Play className="w-3 h-3 text-amber-600" /> : <Pause className="w-3 h-3 text-slate-400" />}
+                <span>{isPaused ? 'Resume' : 'Pause'}</span>
               </button>
-            );
-          })}
-        </div>
 
-        <div className="h-[348px] min-h-[348px] overflow-y-auto rounded-lg border border-slate-200/70 dark:border-slate-800/80">
-          <table className="w-full text-xs font-mono tabular-nums">
-            <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-slate-500 border-b border-slate-200 dark:border-slate-800">
-              <tr>
-                <th className="py-1.5 px-2 text-left">Time</th>
-                <th className="py-1.5 px-2 text-left">Source</th>
-                <th className="py-1.5 px-2 text-left">Pair</th>
-                <th className="py-1.5 px-2 text-right">Price</th>
-                <th className="py-1.5 px-2 text-right">Notional</th>
-                <th className="py-1.5 px-2 text-right">Side</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-              {shownWhales.slice(0, 120).map((r, idx) => (
-                <tr
-                  key={`${r.ex}-${r.pair}-${r.id}-${idx}`}
+              <select
+                value={trMode}
+                onChange={(e) => setTrMode(e.target.value as 'all' | 'whales')}
+                className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900"
+              >
+                <option value="all">All trades</option>
+                <option value="whales">Large only</option>
+              </select>
+              {trMode === 'whales' && (
+                <input
+                  type="number"
+                  value={trMin}
+                  step={5000}
+                  onChange={(e) => setTrMin(Number(e.target.value) || 0)}
+                  className="w-20 px-2 py-1 font-mono rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900"
+                />
+              )}
+            </div>
+          </div>
+
+          {/* Quick Trade Filter Pills (All, >=$1k, >=$5k, >=$10k, >=$50k) */}
+          <div className="flex items-center gap-1 pt-1 overflow-x-auto text-[11px] font-mono">
+            <span className="text-slate-400 mr-1 shrink-0">Filter:</span>
+            {[
+              { label: 'All', mode: 'all' as const, min: 0 },
+              { label: '≥$1k', mode: 'whales' as const, min: 1000 },
+              { label: '≥$5k', mode: 'whales' as const, min: 5000 },
+              { label: '≥$10k', mode: 'whales' as const, min: 10000 },
+              { label: '≥$50k', mode: 'whales' as const, min: 50000 },
+            ].map((p) => {
+              const activePill = trMode === p.mode && (p.mode === 'all' || trMin === p.min);
+              return (
+                <button
+                  key={p.label}
+                  type="button"
                   onClick={() => {
-                    if (onSelectSymbol && r.pair) {
-                      onSelectSymbol(`${r.pair.replace(/USDT$|USD$/, '')}USDT`, 'bn');
-                    }
+                    setTrMode(p.mode);
+                    if (p.mode === 'whales') setTrMin(p.min);
                   }}
-                  className={
-                    onSelectSymbol
-                      ? 'hover:bg-slate-50/80 dark:hover:bg-slate-800/45 cursor-pointer'
-                      : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
-                  }
-                  title={onSelectSymbol ? `Open ${r.pair}USDT chart` : undefined}
+                  className={`px-2 py-0.5 rounded cursor-pointer transition-colors whitespace-nowrap ${
+                    activePill
+                      ? 'bg-blue-600 text-white font-semibold'
+                      : 'border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
                 >
-                  <td className="py-1.5 px-2 text-slate-500 whitespace-nowrap">{istStamp(r.t)}</td>
-                  <td className="py-1.5 px-2 whitespace-nowrap">
-                    <span
-                      className={`inline-block text-[10px] px-1.5 py-0.5 rounded border ${
-                        EX_BADGE_CLS[r.ex] ||
-                        'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
-                      }`}
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            className={`${
+              viewMode === 'trades' ? 'h-[500px]' : 'h-[380px] min-h-[360px]'
+            } overflow-y-auto rounded-lg border border-slate-200/70 dark:border-slate-800/80`}
+          >
+            <table className="w-full text-xs font-mono tabular-nums">
+              <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="py-1.5 px-2 text-left">Time</th>
+                  <th className="py-1.5 px-2 text-right">Price</th>
+                  <th className="py-1.5 px-2 text-right">Qty</th>
+                  <th className="py-1.5 px-2 text-right">USD</th>
+                  <th className="py-1.5 px-2 text-right">Side</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {shownTrades.slice(0, 150).map((r, idx) => {
+                  const isCopied = copiedPrice === r.p;
+                  return (
+                    <tr
+                      key={`${r.id}-${idx}`}
+                      onClick={() => handlePriceClick(r.p)}
+                      title="Click to copy price"
+                      className="cursor-pointer hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
                     >
-                      {r.ex}
-                    </span>
-                  </td>
-                  <td className="py-1.5 px-2 font-semibold whitespace-nowrap">{r.pair}</td>
-                  <td className="py-1.5 px-2 text-right whitespace-nowrap">{tickFmt(r.p)}</td>
-                  <td className="py-1.5 px-2 text-right font-semibold whitespace-nowrap">
-                    {usdCompact(r.p * r.q)}
-                  </td>
-                  <td
-                    className={`py-1.5 px-2 text-right font-semibold whitespace-nowrap ${
-                      r.buy
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400'
+                      <td className="py-1.5 px-2 text-slate-500 whitespace-nowrap">{istStamp(r.t)}</td>
+                      <td
+                        className={`py-1.5 px-2 text-right whitespace-nowrap font-medium ${
+                          isCopied ? 'bg-blue-600/20 text-blue-500' : ''
+                        }`}
+                      >
+                        {tickFmt(r.p)}
+                      </td>
+                      <td className="py-1.5 px-2 text-right whitespace-nowrap">{qtyFmt(r.q)}</td>
+                      <td className="py-1.5 px-2 text-right whitespace-nowrap font-semibold">
+                        {usdCompact(r.p * r.q)}
+                      </td>
+                      <td
+                        className={`py-1.5 px-2 text-right font-semibold whitespace-nowrap ${
+                          r.buy
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {r.buy ? 'Buy' : 'Sell'}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!shownTrades.length && (
+                  <tr>
+                    <td colSpan={5} className="py-10 text-center text-slate-400">
+                      Waiting for trades…
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* SECTION 2: Independent Multi-Exchange Crypto Whale Orders */}
+      {showWhaleOrders && (
+        <section
+          className={`${
+            viewMode === 'both' ? 'xl:col-span-7' : 'w-full'
+          } td-card p-4 space-y-2.5 min-w-0`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Multi-Exchange Crypto Whale Orders
+                </h3>
+                <span className="text-[11px] font-mono font-semibold text-blue-600 dark:text-blue-400">
+                  {activeSourceCount}/5 Sources · Market-Wide
+                </span>
+                {copiedPrice != null && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-600/15 text-blue-600 dark:text-blue-400 border border-blue-500/30">
+                    <Check className="w-2.5 h-2.5" /> {fp(copiedPrice)}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400 mt-0.5">
+                <span>Net Flow (Buffer):</span>
+                <span
+                  className={`font-semibold ${
+                    whaleStats.net >= 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  {whaleStats.net >= 0 ? '+' : ''}
+                  {usdCompact(whaleStats.net)}
+                </span>
+                <span className="text-slate-400 text-[10px]">
+                  ({whaleStats.buyPct.toFixed(0)}% Buy)
+                </span>
+                <span>·</span>
+                <span>Click coin to open chart</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <select
+                value={exFilter}
+                onChange={(e) => setExFilter(e.target.value as 'ALL' | WhaleExchange)}
+                className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
+                title="Filter whale orders by exchange source"
+              >
+                <option value="ALL">All Sources ({WHALE_EXCHANGES.length})</option>
+                {WHALE_EXCHANGES.map((ex) => (
+                  <option key={ex} value={ex}>
+                    {ex}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                placeholder="Coin (e.g. BTC)"
+                value={pairFilter}
+                onChange={(e) => setPairFilter(e.target.value)}
+                className="w-24 px-2 py-1 font-mono uppercase rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
+                title="Filter by coin ticker (e.g. BTC, ETH, SOL)"
+              />
+              <select
+                value={WHALE_PRESETS.includes(whMin) ? String(whMin) : 'custom'}
+                onChange={(e) => {
+                  if (e.target.value !== 'custom') setWhMin(Number(e.target.value));
+                }}
+                className="px-2 py-1 font-mono rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
+              >
+                {WHALE_PRESETS.map((v) => (
+                  <option key={v} value={v}>
+                    ≥ {usdCompact(v)}
+                  </option>
+                ))}
+                {!WHALE_PRESETS.includes(whMin) && <option value="custom">Custom</option>}
+              </select>
+              <input
+                type="number"
+                step={10000}
+                min={10000}
+                value={whMin}
+                onChange={(e) => setWhMin(Math.max(0, Number(e.target.value) || 0))}
+                className="w-24 px-2 py-1 font-mono rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
+                title="Minimum USD notional threshold"
+              />
+            </div>
+          </div>
+
+          {/* Multi-source live telemetry strip + Threshold presets */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono pt-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {WHALE_EXCHANGES.map((ex) => {
+                const st = exStates[ex] || 'Syncing…';
+                const isOk = st.startsWith('LIVE') || st.startsWith('REST OK');
+                const selected = exFilter === ex;
+                return (
+                  <button
+                    key={ex}
+                    type="button"
+                    onClick={() => setExFilter(selected ? 'ALL' : ex)}
+                    className={`px-2 py-0.5 rounded border transition-colors cursor-pointer ${
+                      selected
+                        ? 'ring-1 ring-blue-500 ' + (EX_BADGE_CLS[ex] || '')
+                        : isOk
+                        ? EX_BADGE_CLS[ex] || ''
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700'
                     }`}
                   >
-                    {r.buy ? 'Buy' : 'Sell'}
-                  </td>
-                </tr>
+                    {ex}: {st}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <span className="text-slate-400 mr-1">Presets:</span>
+              {[25000, 50000, 100000, 250000].map((val) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setWhMin(val)}
+                  className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                    whMin === val
+                      ? 'bg-blue-600 text-white font-bold'
+                      : 'border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  ≥{usdCompact(val)}
+                </button>
               ))}
-              {!shownWhales.length && (
+            </div>
+          </div>
+
+          <div
+            className={`${
+              viewMode === 'whales' ? 'h-[500px]' : 'h-[348px] min-h-[348px]'
+            } overflow-y-auto rounded-lg border border-slate-200/70 dark:border-slate-800/80`}
+          >
+            <table className="w-full text-xs font-mono tabular-nums">
+              <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-slate-500 border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-slate-400">
-                    Waiting for multi-exchange whale prints ≥ {usdCompact(whMin)}…
-                  </td>
+                  <th className="py-1.5 px-2 text-left">Time</th>
+                  <th className="py-1.5 px-2 text-left">Source</th>
+                  <th className="py-1.5 px-2 text-left">Coin</th>
+                  <th className="py-1.5 px-2 text-right">Price</th>
+                  <th className="py-1.5 px-2 text-right">Notional</th>
+                  <th className="py-1.5 px-2 text-right">Side</th>
                 </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {shownWhales.slice(0, 150).map((r, idx) => {
+                  const isCopied = copiedPrice === r.p;
+                  return (
+                    <tr
+                      key={`${r.ex}-${r.pair}-${r.id}-${idx}`}
+                      onClick={() => {
+                        handlePriceClick(r.p);
+                      }}
+                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/45 cursor-pointer transition-colors"
+                      title="Click row to copy price"
+                    >
+                      <td className="py-1.5 px-2 text-slate-500 whitespace-nowrap">{istStamp(r.t)}</td>
+                      <td className="py-1.5 px-2 whitespace-nowrap">
+                        <span
+                          className={`inline-block text-[10px] px-1.5 py-0.5 rounded border ${
+                            EX_BADGE_CLS[r.ex] ||
+                            'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                          }`}
+                        >
+                          {r.ex}
+                        </span>
+                      </td>
+                      <td className="py-1.5 px-2 font-semibold whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (onSelectSymbol && r.pair) {
+                              onSelectSymbol(`${r.pair.replace(/USDT$|USD$/, '')}USDT`, 'bn');
+                            }
+                          }}
+                          className="hover:underline text-blue-600 dark:text-blue-400 font-bold cursor-pointer"
+                          title={`Open ${r.pair} chart`}
+                        >
+                          {r.pair}
+                        </button>
+                      </td>
+                      <td
+                        className={`py-1.5 px-2 text-right whitespace-nowrap ${
+                          isCopied ? 'bg-blue-600/20 text-blue-500 font-bold' : ''
+                        }`}
+                      >
+                        {tickFmt(r.p)}
+                      </td>
+                      <td className="py-1.5 px-2 text-right font-bold whitespace-nowrap">
+                        {usdCompact(r.p * r.q)}
+                      </td>
+                      <td
+                        className={`py-1.5 px-2 text-right font-semibold whitespace-nowrap ${
+                          r.buy
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {r.buy ? 'Buy' : 'Sell'}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!shownWhales.length && (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-slate-400">
+                      Waiting for multi-exchange whale prints ≥ {usdCompact(whMin)}…
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </div>
   );
 };

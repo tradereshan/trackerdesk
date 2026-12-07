@@ -5,7 +5,7 @@ import { PANES, PaneCategory, PaneId } from '../utils/indicators';
 import { PATTERN_CATEGORIES, SR_BASIS_EXPLANATION } from '../utils/patterns';
 import { NSE_PRESETS, countNseChunks, nsePresetRange } from '../services/marketApi';
 import { NORMAL_TFS, NSE_TFS, TFS } from '../services/symbols';
-import { istStamp, localISODate } from '../utils/format';
+import { ChartTimezone, istStamp, localISODate } from '../utils/format';
 import {
   DEFAULT_SESSION_AXIS_MARKETS,
   GLOBAL_SESSIONS,
@@ -114,6 +114,8 @@ export interface ChartSettingsState {
   higherTfCandleTf?: string;
   quickTradeOn?: boolean;
   quickTradeLotMult?: number;
+  quickTradeLotMode?: 'mult' | 'fixed';
+  quickTradeDefaultLot?: number;
   quickTradeLeverage?: number;
   quickTradeMarginMode?: 'ISOLATED' | 'CROSS';
   quickTradeShowPnl?: boolean;
@@ -132,6 +134,7 @@ export interface ChartSettingsState {
   hoverRevealControls?: boolean;
   volumeUnderlayOn?: boolean;
   quickTfBar?: boolean;
+  chartTz?: ChartTimezone;
 }
 
 interface ToolbarProps {

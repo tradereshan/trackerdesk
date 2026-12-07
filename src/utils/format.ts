@@ -1,6 +1,26 @@
 import { SessionDef } from '../types';
 
 export const INDIA_TZ = 'Asia/Kolkata';
+export type ChartTimezone = 'Asia/Kolkata' | 'UTC' | 'America/New_York' | 'local';
+export const CHART_TIMEZONES: {
+  id: ChartTimezone;
+  label: string;
+  shortLabel: string;
+  offsetHint: string;
+}[] = [
+  { id: 'Asia/Kolkata', label: 'India (IST)', shortLabel: 'IST', offsetHint: '+5:30' },
+  { id: 'UTC', label: 'UTC (:00)', shortLabel: 'UTC', offsetHint: ':00' },
+  { id: 'America/New_York', label: 'New York', shortLabel: 'NY', offsetHint: 'ET' },
+  { id: 'local', label: 'Browser Local', shortLabel: 'Local', offsetHint: 'Auto' },
+];
+
+export function chartTzShortLabel(zone?: ChartTimezone | string): string {
+  if (zone === 'UTC') return 'UTC';
+  if (zone === 'America/New_York') return 'NY';
+  if (zone === 'local') return 'Local';
+  return 'IST';
+}
+
 export const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -43,23 +63,10 @@ export const fv = (v: number | null | undefined): string => {
 
 const TIME_FORMATTERS: Record<string, Intl.DateTimeFormat> = {};
 
-export function istStamp(t: number | null | undefined): string {
+export function istStamp(t: number | null | undefined, zone: string = INDIA_TZ): string {
   if (t == null || !Number.isFinite(+t)) return '—';
-  const f =
-    TIME_FORMATTERS.istStamp ||
-    (TIME_FORMATTERS.istStamp = new Intl.DateTimeFormat('en-GB', {
-      timeZone: INDIA_TZ,
-      day: '2-digit',
-      month: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    }));
-  const p: Record<string, string> = {};
-  f.formatToParts(new Date(+t)).forEach((x) => {
-    if (x.type !== 'literal') p[x.type] = x.value;
-  });
-  return `${p.day}/${p.month} ${p.hour}:${p.minute}`;
+  const d = timeParts(+t, zone);
+  return `${pad2(d.day)}/${pad2(d.month)} ${pad2(d.hour)}:${pad2(d.minute)}`;
 }
 
 export function timeParts(t: number, zone = INDIA_TZ) {
@@ -88,8 +95,8 @@ export function indiaDayKey(t: number): string {
   return `${d.year}-${pad2(d.month)}-${pad2(d.day)}`;
 }
 
-export function fmtT(t: number): string {
-  const d = timeParts(t);
+export function fmtT(t: number, zone: string = INDIA_TZ): string {
+  const d = timeParts(t, zone);
   return `${pad2(d.day)}/${pad2(d.month)} ${pad2(d.hour)}:${pad2(d.minute)}`;
 }
 

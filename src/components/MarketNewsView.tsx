@@ -3,6 +3,7 @@ import { ExternalLink, RefreshCw, Search, TrendingUp } from 'lucide-react';
 import { MarketNewsCategory, MarketNewsItem, PageSheetTable, SymbolSource } from '../types';
 import { usePublishPageSheet } from '../hooks/usePublishPageSheet';
 import { istStamp } from '../utils/format';
+import { cachedFetchJson } from '../utils/networkCache';
 
 interface MarketNewsViewProps {
   onSelectSymbol: (sym: string, src: SymbolSource) => void;
@@ -46,16 +47,18 @@ export const MarketNewsView: React.FC<MarketNewsViewProps> = ({ onSelectSymbol }
     try {
       const qs = new URLSearchParams({ category: cat });
       if (force) qs.set('refresh', '1');
-      const res = await fetch(`/api/market-news?${qs.toString()}`, { cache: 'no-store' });
-      const data = (await res.json()) as {
+      const data = await cachedFetchJson<{
         items?: MarketNewsItem[];
         fetchedAt?: number;
         error?: string;
         partialErrors?: { category: string; message: string }[];
-      };
-      if (!res.ok) {
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
+      }>(`/api/market-news?${qs.toString()}`, {
+        cacheKey: `market-news:${cat}`,
+        ttlMs: 3 * 60_000,
+        persistKey: `market-news:${cat}`,
+        persistTtlMs: 10 * 60_000,
+        force,
+      });
       setItems(Array.isArray(data.items) ? data.items : []);
       setFetchedAt(data.fetchedAt || Date.now());
       setPartialErrors(Array.isArray(data.partialErrors) ? data.partialErrors : []);
@@ -72,7 +75,9 @@ export const MarketNewsView: React.FC<MarketNewsViewProps> = ({ onSelectSymbol }
 
   // Keep relative ages updating smoothly
   useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 30_000);
+    const id = setInterval(() => {
+      if (!document.hidden) setNowMs(Date.now());
+    }, 30_000);
     return () => clearInterval(id);
   }, []);
 

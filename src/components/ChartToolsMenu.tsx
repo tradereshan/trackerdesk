@@ -51,6 +51,7 @@ import {
 import { formatMacroCountdown } from '../services/macroCalendar';
 import { resolveLowerZoomTf } from '../utils/lowerTfZoom';
 import { resolveHigherCandleOverlayTf } from '../utils/higherTfCandle';
+import { CHART_TIMEZONES, chartTzShortLabel } from '../utils/format';
 import {
   ChartSettingsState,
   MAX_STUDY_PANES,
@@ -809,28 +810,84 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                   </label>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
-                  <div className="space-y-1">
+                {/* Default Lot Sizing */}
+                <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      Lot Multiplier
+                      Default Lot Sizing
                     </span>
-                    <select
-                      value={settings.quickTradeLotMult || 1}
-                      onChange={(e) => onUpdateSettings({ quickTradeLotMult: Number(e.target.value) })}
-                      aria-label="Quick trade lot multiplier"
-                      className="w-full px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[11px] font-semibold"
-                    >
-                      <option value={1}>1×</option>
-                      <option value={2}>2×</option>
-                      <option value={5}>5×</option>
-                      <option value={10}>10×</option>
-                    </select>
+                    <div className="flex items-center rounded-md border border-slate-200 dark:border-slate-700 overflow-hidden text-[9.5px]">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ quickTradeLotMode: 'mult' })}
+                        className={`px-2 py-0.5 font-medium cursor-pointer transition-colors ${
+                          (settings.quickTradeLotMode || 'mult') === 'mult'
+                            ? 'bg-blue-600 text-white font-semibold'
+                            : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        Multiplier
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ quickTradeLotMode: 'fixed' })}
+                        className={`px-2 py-0.5 font-medium cursor-pointer transition-colors ${
+                          settings.quickTradeLotMode === 'fixed'
+                            ? 'bg-blue-600 text-white font-semibold'
+                            : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        Fixed Units
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="space-y-1">
+                  {(settings.quickTradeLotMode || 'mult') === 'mult' ? (
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={settings.quickTradeLotMult || 1}
+                        onChange={(e) => onUpdateSettings({ quickTradeLotMult: Number(e.target.value) })}
+                        aria-label="Quick trade lot multiplier"
+                        className="w-full px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[11px] font-semibold"
+                      >
+                        <option value={0.5}>0.5× (Half Min Lot)</option>
+                        <option value={1}>1× (Exchange Min Lot)</option>
+                        <option value={2}>2×</option>
+                        <option value={3}>3×</option>
+                        <option value={5}>5×</option>
+                        <option value={10}>10×</option>
+                        <option value={20}>20×</option>
+                        <option value={50}>50×</option>
+                      </select>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        step={0.001}
+                        min={0.0001}
+                        value={settings.quickTradeDefaultLot || 0.001}
+                        onChange={(e) =>
+                          onUpdateSettings({ quickTradeDefaultLot: Math.max(0.0001, Number(e.target.value) || 0.001) })
+                        }
+                        className="w-full px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[11px]"
+                      />
+                      <span className="text-[10px] text-slate-400 font-mono shrink-0">Units</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Default Leverage Selector */}
+                <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      Leverage (BTC 150×)
+                      Default Leverage (Max 1000×)
                     </span>
+                    <span className="text-[9.5px] font-mono font-semibold text-blue-600 dark:text-blue-400">
+                      BTC: 150×
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
                     <select
                       value={settings.quickTradeLeverage || 150}
                       onChange={(e) => onUpdateSettings({ quickTradeLeverage: Number(e.target.value) })}
@@ -838,13 +895,33 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                       className="w-full px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[11px] font-semibold"
                     >
                       <option value={10}>10×</option>
+                      <option value={20}>20×</option>
                       <option value={50}>50×</option>
+                      <option value={75}>75×</option>
                       <option value={100}>100×</option>
-                      <option value={150}>150×</option>
+                      <option value={125}>125×</option>
+                      <option value={150}>150× (Recommended for BTC)</option>
+                      <option value={200}>200×</option>
                       <option value={250}>250×</option>
                       <option value={500}>500×</option>
                       <option value={1000}>1000×</option>
                     </select>
+
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] text-slate-400 shrink-0">Custom</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={1000}
+                        value={settings.quickTradeLeverage || 150}
+                        onChange={(e) =>
+                          onUpdateSettings({
+                            quickTradeLeverage: Math.min(1000, Math.max(1, Math.round(Number(e.target.value) || 150))),
+                          })
+                        }
+                        className="w-full px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[11px] font-semibold"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -2198,6 +2275,7 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
         {activeTab === 'chart' && (() => {
           const chartGroupKeys = [
             'chartTf',
+            'chartTz',
             'chartStyle',
             'chartLayout',
             'chartView',
@@ -2206,6 +2284,8 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
           ];
           const allChartExpanded = isTabExpanded(chartGroupKeys);
           const layoutMode = settings.layoutMode || '1x1';
+          const activeChartTz = settings.chartTz || 'Asia/Kolkata';
+          const chartTzLabel = chartTzShortLabel(activeChartTz);
           const ctypeLabel =
             settings.ctype === 'candle'
               ? 'Candles'
@@ -2228,7 +2308,7 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                       Chart &amp; Display Workspace
                     </div>
                     <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                      {tf.toUpperCase()} · {ctypeLabel} · {layoutMode} layout
+                      {tf.toUpperCase()} · {ctypeLabel} · {chartTzLabel} · {layoutMode} layout
                     </div>
                   </div>
                   <button
@@ -2314,7 +2394,45 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                   </div>
                 )}
 
-              {/* 2. Chart Style */}
+              {/* 2. Chart Timezone */}
+              {renderGroupCard(
+                'chartTz',
+                'Chart Timezone',
+                'Axis & bar time zone (UTC aligns crypto 1h bars to :00)',
+                chartTzLabel,
+                activeChartTz !== 'Asia/Kolkata',
+                Globe,
+                'text-cyan-500',
+                <div className="grid grid-cols-4 gap-1">
+                  {CHART_TIMEZONES.map((tz) => {
+                    const active = activeChartTz === tz.id;
+                    return (
+                      <button
+                        key={tz.id}
+                        type="button"
+                        onClick={() => onUpdateSettings({ chartTz: tz.id })}
+                        title={`${tz.label} (${tz.offsetHint})`}
+                        className={`px-1.5 py-1 rounded-lg font-mono text-[10.5px] font-semibold cursor-pointer border transition-colors flex flex-col items-center leading-tight ${
+                          active
+                            ? 'border-blue-500 bg-blue-600 text-white'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span>{tz.shortLabel}</span>
+                        <span
+                          className={`text-[9px] font-normal ${
+                            active ? 'text-blue-100' : 'text-slate-400'
+                          }`}
+                        >
+                          {tz.offsetHint}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* 3. Chart Style */}
               {renderGroupCard(
                 'chartStyle',
                 'Candle Type & Style',

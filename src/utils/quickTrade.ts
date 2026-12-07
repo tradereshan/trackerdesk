@@ -2,14 +2,55 @@ import { Candle, OrderBookGrouped, SimTradeItem, SymbolSource } from '../types';
 import { fp } from './format';
 
 export const MAX_SIM_LEVERAGE = 1000;
-export const QUICK_TRADE_LEV_OPTIONS = [10, 50, 100, 150, 250, 500, 1000] as const;
-export const QUICK_TRADE_LOT_MULTS = [1, 2, 5, 10] as const;
+export const QUICK_TRADE_LEV_OPTIONS = [10, 20, 50, 75, 100, 125, 150, 200, 250, 500, 1000] as const;
+export const QUICK_TRADE_LOT_MULTS = [0.5, 1, 2, 3, 5, 10, 20, 50] as const;
 
 export function resolveDefaultLeverage(sym: string): number {
   const clean = sym.trim().toUpperCase();
   if (clean.includes('BTC')) return 150;
   if (clean.includes('ETH')) return 100;
   return 100;
+}
+
+export function resolveTradeLotSize(
+  sym: string,
+  src: SymbolSource,
+  price: number,
+  settings: {
+    quickTradeLotMode?: 'mult' | 'fixed';
+    quickTradeLotMult?: number;
+    quickTradeDefaultLot?: number;
+  }
+): number {
+  const minLot = resolveMinLotSize(sym, src, price);
+  if (
+    settings.quickTradeLotMode === 'fixed' &&
+    Number.isFinite(settings.quickTradeDefaultLot) &&
+    Number(settings.quickTradeDefaultLot) > 0
+  ) {
+    return Math.max(minLot, Number(settings.quickTradeDefaultLot));
+  }
+  const mult = Math.max(0.1, Number(settings.quickTradeLotMult) || 1);
+  return Number((minLot * mult).toFixed(6));
+}
+
+export function computeTpSlPrices(
+  entryPrice: number,
+  side: 'LONG' | 'SHORT',
+  slPct?: number,
+  tpPct?: number
+): { slPrice?: number; tpPrice?: number } {
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0) return {};
+  const dec = priceDecimalsFor(entryPrice);
+  const slPrice =
+    slPct && slPct > 0
+      ? Number((side === 'LONG' ? entryPrice * (1 - slPct / 100) : entryPrice * (1 + slPct / 100)).toFixed(dec))
+      : undefined;
+  const tpPrice =
+    tpPct && tpPct > 0
+      ? Number((side === 'LONG' ? entryPrice * (1 + tpPct / 100) : entryPrice * (1 - tpPct / 100)).toFixed(dec))
+      : undefined;
+  return { slPrice, tpPrice };
 }
 
 const CRYPTO_MIN_LOT_MAP: Record<string, number> = {
@@ -135,6 +176,6 @@ export function formatQuickTradeLineTitle(
 ): string {
   const base = `${trade.side} ${trade.leverage}×`;
   if (!showPnl || !Number.isFinite(markPrice) || markPrice <= 0) return base;
-  const { pnlUsd } = computeSimTradeMtm(trade, markPrice, usdInr);
-  return `${base} · ${formatSignedUsd(pnlUsd)} @ ${fp(trade.entryPrice)}`;
+  const { pnlUsd, roePct } = computeSimTradeMtm(trade, markPrice, usdInr);
+  return `${base} ${formatSignedUsd(pnlUsd)} (${roePct >= 0 ? '+' : ''}${roePct.toFixed(1)}%)`;
 }

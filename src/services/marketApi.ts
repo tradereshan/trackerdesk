@@ -106,9 +106,9 @@ export async function binanceRest<T = unknown>(market: 'spot' | 'fut', path: str
   const ttlMs = isExchangeInfo
     ? EXCHANGE_INFO_TTL_MS
     : path.startsWith('/klines')
-      ? 4000
+      ? 8000
       : path.startsWith('/ticker/24hr')
-        ? 5000
+        ? 10000
         : 0;
   const cacheKey = `bn:${market}:${path}`;
 
@@ -259,7 +259,7 @@ export async function fetchYahooKlines(sym: string, tf: string, limit = 500): Pr
   const c = YF_TF[tf];
   if (!c) throw new Error(`Unsupported Yahoo timeframe: ${tf}`);
   const key = `yf:${sym}:${c[0]}:${c[1]}:${limit}`;
-  const cached = getCachedValue<Candle[]>(key, 15_000);
+  const cached = getCachedValue<Candle[]>(key, 45_000);
   if (cached) return cached;
 
   return coalesceInFlight<Candle[]>(key, async () => {
