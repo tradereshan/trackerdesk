@@ -1,4 +1,5 @@
 import { SessionDef } from '../types';
+import { playAlertBeep as playSoundAlertBeep } from './sound';
 
 export const INDIA_TZ = 'Asia/Kolkata';
 export type ChartTimezone = 'Asia/Kolkata' | 'UTC' | 'America/New_York' | 'local';
@@ -163,6 +164,87 @@ export function qtyFmt(q: number): string {
   return q >= 100 ? q.toFixed(2) : q >= 1 ? q.toFixed(4) : q.toFixed(6);
 }
 
+export type DisplayCurrency = 'USD' | 'INR';
+
+export function currencySymbol(cur: DisplayCurrency = 'USD'): string {
+  return cur === 'INR' ? '₹' : '$';
+}
+
+export interface FmtMoneyOptions {
+  digits?: number;
+  adaptive?: boolean;
+  signed?: boolean;
+  fallback?: string;
+}
+
+/**
+ * Formats a monetary value with USD ($) or INR (₹) prefix, sign placement (`-$12.34`),
+ * and optional adaptive sub-dollar decimal precision.
+ */
+export function fmtMoney(
+  val: number | null | undefined,
+  cur: DisplayCurrency = 'USD',
+  options?: FmtMoneyOptions
+): string {
+  const prefix = currencySymbol(cur);
+  const digits = options?.digits ?? 2;
+  if (val == null || !Number.isFinite(val)) {
+    return options?.fallback ?? `${prefix}${(0).toFixed(digits)}`;
+  }
+  const abs = Math.abs(val);
+  const dec = options?.adaptive ? (abs >= 1 ? 2 : 4) : digits;
+  const formatted = abs.toLocaleString('en-US', {
+    minimumFractionDigits: dec,
+    maximumFractionDigits: dec,
+  });
+  const sign = val < 0 ? '-' : options?.signed && val > 0 ? '+' : '';
+  return `${sign}${prefix}${formatted}`;
+}
+
+export function fmtSignedPct(
+  val: number | null | undefined,
+  digits = 2,
+  options?: { plusZero?: boolean; fallback?: string }
+): string {
+  if (val == null || !Number.isFinite(val)) {
+    return options?.fallback ?? `${(0).toFixed(digits)}%`;
+  }
+  const plusZero = options?.plusZero ?? true;
+  const prefix = val > 0 || (plusZero && val >= 0) ? '+' : '';
+  return `${prefix}${val.toFixed(digits)}%`;
+}
+
+/**
+ * Formats an adaptive market price across crypto, stocks, and FX.
+ * Without currency: mirrors ticker formatting (returns '—' for <= 0 or non-finite).
+ * With currency: prefixes '$' or '₹'.
+ */
+export function fmtAdaptivePrice(
+  val: number | null | undefined,
+  cur?: DisplayCurrency
+): string {
+  if (cur) {
+    const prefix = currencySymbol(cur);
+    if (val == null || !Number.isFinite(val)) return '—';
+    const abs = Math.abs(val);
+    const dec = abs >= 1000 ? 2 : abs >= 10 ? 2 : 4;
+    const sign = val < 0 ? '-' : '';
+    return `${sign}${prefix}${abs.toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: dec,
+    })}`;
+  }
+  if (val == null || !Number.isFinite(val) || val <= 0) return '—';
+  const abs = Math.abs(val);
+  if (abs >= 1000) {
+    return val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  if (abs >= 1) {
+    return val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 3 });
+  }
+  return val.toLocaleString('en-US', { minimumFractionDigits: 4, maximumFractionDigits: 5 });
+}
+
 export function parseCSV(t: string): Record<string, string>[] {
   const rows: string[][] = [];
   let row: string[] = [];
@@ -284,27 +366,7 @@ export function downloadLocal(name: string, data: string, type: string) {
 }
 
 export function playAlertBeep(ctxRef: { current: AudioContext | null }) {
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    if (!ctxRef.current) ctxRef.current = new AudioCtx();
-    const ac = ctxRef.current;
-    if (ac.state === 'suspended') ac.resume();
-    const o = ac.createOscillator();
-    const g = ac.createGain();
-    const t = ac.currentTime;
-    o.type = 'sine';
-    o.frequency.value = 880;
-    o.connect(g);
-    g.connect(ac.destination);
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(0.2, t + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
-    o.start(t);
-    o.stop(t + 0.45);
-  } catch {
-    // ignore audio block
-  }
+  playSoundAlertBeep({ force: true, peakGain: 0.2, durationSec: 0.4, ctxRef });
 }
 
 export function readStorageJson<T>(key: string, fallback: T): T {

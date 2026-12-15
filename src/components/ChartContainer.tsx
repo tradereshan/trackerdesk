@@ -29,12 +29,16 @@ import {
   formatLotQty,
   formatSignedUsd,
   computeSimTradeMtm,
+  computeNetSymbolPosition,
+  formatNetPositionLineParts,
   formatQuickTradeLineTitle,
+  matchesChartSymbol,
   priceDecimalsFor,
   resolveTradeLotSize,
   computeTpSlPrices,
   QUICK_TRADE_LEV_OPTIONS,
   QUICK_TRADE_LOT_MULTS,
+  DEFAULT_TAKER_FEE_PCT,
 } from '../utils/quickTrade';
 import {
   PaneId,
@@ -87,8 +91,13 @@ import {
 } from '../utils/dayLevels';
 import {
   AxisLevelBadge,
+  CanvasRectBox,
+  drawCurrentPricePositionTag,
   drawInsideLeftAxis,
+  drawLeftAxisGridLines,
   measureInsideLeftAxis,
+  resolveSafeAxisSpan,
+  resolveSafeAxisStep,
 } from '../utils/chartAxis';
 import { drawGlobalSessionXAxis } from '../utils/marketSessions';
 import {
@@ -110,12 +119,27 @@ import {
   hitTestDrawing,
   renderChartDrawings,
 } from '../utils/chartDrawings';
+import { QuantPriceForecast, computeQuantPriceForecast } from '../utils/priceForecast';
+import {
+  ChartDivergenceSegment,
+  ChartVolumeAnalysis,
+  PriceVolDivergenceReport,
+  computeChartVolumeAnalysis,
+  detectChartDivergenceSegments,
+  detectPriceVolDivergences,
+  drawAutoFibonacciOverlay,
+  drawChartDivergenceOverlay,
+  drawChartForecastConeOverlay,
+  drawChartVolumeOverlay,
+  drawPriceVolDivergenceOverlay,
+} from '../utils/chartQuantOverlay';
 import {
   ArrowUpRight,
   Bell,
   Brush,
   ChevronDown,
   ChevronLeft,
+  ChevronUp,
   ChevronsRight,
   Columns,
   Copy,
@@ -169,6 +193,7 @@ interface ChartContainerProps {
   dataSource: 'spot' | 'fut';
   theme: 'slate' | 'paper';
   candles: Candle[];
+  analysisCandles?: Candle[];
   haCandles: Candle[];
   bb: { up: (number | null)[]; mid: (number | null)[]; lo: (number | null)[] } | null;
   res: AnalyzeResult | null;
@@ -345,6 +370,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     dataSource,
     theme,
     candles,
+    analysisCandles,
     haCandles,
     bb,
     res,
@@ -403,8 +429,21 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
   const [editTpPrice, setEditTpPrice] = useState<string>('');
   const [quickTradeConfigOpen, setQuickTradeConfigOpen] = useState<boolean>(false);
   const [chartPositionsOpen, setChartPositionsOpen] = useState<boolean>(false);
+  const [quickTradeExpanded, setQuickTradeExpanded] = useState<boolean>(() =>
+    Boolean(readStorageJson('td-chart-qt-expanded-v1', false))
+  );
+  const [leftHudBucket, setLeftHudBucket] = useState<64 | 74 | 88 | 104>(64);
+  const toggleQuickTradeExpanded = useCallback((next?: boolean) => {
+    setQuickTradeExpanded((prev) => {
+      const resolved = typeof next === 'boolean' ? next : !prev;
+      writeStorageJson('td-chart-qt-expanded-v1', resolved);
+      if (!resolved) setChartPositionsOpen(false);
+      return resolved;
+    });
+  }, []);
   const cardRef = useRef<HTMLDivElement>(null);
   const lwcHostRef = useRef<HTMLDivElement>(null);
+  const bgCvRef = useRef<HTMLCanvasElement>(null);
   const cvRef = useRef<HTMLCanvasElement>(null);
   const paneHostRefs = useRef<(HTMLDivElement | null)[]>([null, null, null]);
   const paneWrapRefs = useRef<(HTMLDivElement | null)[]>([null, null, null]);
@@ -792,6 +831,58 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     lastSync: null,
   });
 
+  // Heavy chart overlays use throttled analysisCandles reference (matching ChartSidePanels & PriceForecastPanel) so WeakMap cache hits and 65ms live ticks stay lag-free
+  const quantCandles = analysisCandles ?? candles;
+
+  // On-chart quantitative forecast cone & HUD memoization (computed only when overlay/HUD is active)
+  const chartForecast = useMemo<QuantPriceForecast | null>(() => {
+    if (settings.cleanChart || (!settings.forecastOverlayOn && !settings.chartRegimeHudOn)) {
+      return null;
+    }
+    return computeQuantPriceForecast({
+      symbol: sym,
+      tf,
+      horizon: 'swing',
+      candles: quantCandles,
+      res,
+      ev: null,
+      ind,
+      priceInd,
+      smc,
+      extraStats,
+      majorLevels: majorLevels ?? null,
+      includeValidation: false,
+    });
+  }, [
+    settings.cleanChart,
+    settings.forecastOverlayOn,
+    settings.chartRegimeHudOn,
+    sym,
+    tf,
+    quantCandles,
+    res,
+    ind,
+    priceInd,
+    smc,
+    extraStats,
+    majorLevels,
+  ]);
+
+  const divSegments = useMemo<ChartDivergenceSegment[]>(() => {
+    if (settings.cleanChart || !settings.divergencesOn) return [];
+    return detectChartDivergenceSegments(quantCandles, res, ind);
+  }, [settings.cleanChart, settings.divergencesOn, quantCandles, res, ind]);
+
+  const chartVolAnalysis = useMemo<ChartVolumeAnalysis | null>(() => {
+    if (settings.cleanChart || (!settings.volAnalysisOn && !settings.chartRegimeHudOn && !settings.pvDivOn)) return null;
+    return computeChartVolumeAnalysis(quantCandles, ind);
+  }, [settings.cleanChart, settings.volAnalysisOn, settings.chartRegimeHudOn, settings.pvDivOn, quantCandles, ind]);
+
+  const pvDivReport = useMemo<PriceVolDivergenceReport | null>(() => {
+    if (settings.cleanChart || (!settings.pvDivOn && !settings.volAnalysisOn && !settings.chartRegimeHudOn)) return null;
+    return detectPriceVolDivergences(quantCandles, ind);
+  }, [settings.cleanChart, settings.pvDivOn, settings.volAnalysisOn, settings.chartRegimeHudOn, quantCandles, ind]);
+
   // Always hold latest render props in a ref for canvas overlay & event callbacks
   const latestRef = useRef({
     sym,
@@ -816,6 +907,13 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     showDrawings,
     activeTool,
     whalePrints,
+    simTrades,
+    holdings,
+    showTradeLines,
+    chartForecast,
+    divSegments,
+    chartVolAnalysis,
+    pvDivReport,
   });
   latestRef.current = {
     sym,
@@ -840,6 +938,13 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     showDrawings,
     activeTool,
     whalePrints,
+    simTrades,
+    holdings,
+    showTradeLines,
+    chartForecast,
+    divSegments,
+    chartVolAnalysis,
+    pvDivReport,
   };
 
   const patternSelected = useCallback((p: Pattern) => {
@@ -938,6 +1043,22 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     if (!g) return;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, H);
+
+    const bgCv = bgCvRef.current;
+    let bgG: CanvasRenderingContext2D | null = null;
+    if (bgCv && bgCv.parentElement) {
+      if (bgCv.width !== Math.round(W * dpr) || bgCv.height !== Math.round(H * dpr)) {
+        bgCv.width = Math.round(W * dpr);
+        bgCv.height = Math.round(H * dpr);
+        bgCv.style.width = W + 'px';
+        bgCv.style.height = H + 'px';
+      }
+      bgG = bgCv.getContext('2d');
+      if (bgG) {
+        bgG.setTransform(dpr, 0, 0, dpr, 0, 0);
+        bgG.clearRect(0, 0, W, H);
+      }
+    }
 
     const {
       candles: c,
@@ -1364,6 +1485,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       activePointerY != null && activePointerY >= 0 && activePointerY <= pH
         ? lw.main.coordinateToPrice(activePointerY)
         : null;
+    const safeFixedStep = resolveSafeAxisStep(st.yAxisStep, lastBar.c);
     const leftAxisLayout = measureInsideLeftAxis({
       ctx: g,
       plotHeight: pH,
@@ -1374,8 +1496,12 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       levelBadges: allAxisBadges,
       badgePrices: allAxisBadges.map((b) => b.price),
       maxTicks: clamp(Math.floor(pH / 58), 4, 8),
+      fixedStep: safeFixedStep,
     });
     const leftLabelX = leftAxisLayout.axisWidth;
+    const nextHudBucket: 64 | 74 | 88 | 104 =
+      leftLabelX >= 96 ? 104 : leftLabelX >= 80 ? 88 : leftLabelX >= 68 ? 74 : 64;
+    setLeftHudBucket((prev) => (prev === nextHudBucket ? prev : nextHudBucket));
 
     const xOf = (i: number) => {
       const x = ts.logicalToCoordinate(i);
@@ -1391,18 +1517,38 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       updateMarkers();
     }
 
+    const bgCtx = bgG || g;
+    if (bgG) {
+      bgG.save();
+      bgG.beginPath();
+      bgG.rect(0, 0, Math.max(0, W - padR), Math.max(0, pH));
+      bgG.clip();
+    }
+
     g.save();
     g.beginPath();
     g.rect(0, 0, Math.max(0, W - padR), Math.max(0, pH));
     g.clip();
 
+    if (st.yAxisGridOn !== false) {
+      drawLeftAxisGridLines({
+        ctx: bgCtx,
+        plotLeftX: 0,
+        plotRightX: Math.max(0, W - padR),
+        plotHeight: pH,
+        ticks: leftAxisLayout.ticks,
+        series: lw.main,
+        gridColor: C.grid,
+      });
+    }
+
     // Hovered pattern span (only when Chart Patterns enabled)
     const hb = !isClean && st.chartPatternsOn && hv && r.best.get(hv.i);
     if (hb && patternSelected(hb)) {
-      g.fillStyle = C.acc;
-      g.globalAlpha = 0.1;
-      g.fillRect(xOf(hb.s) - slot / 2, pTop, (hb.i - hb.s + 1) * slot, pH - pTop);
-      g.globalAlpha = 1;
+      bgCtx.fillStyle = C.acc;
+      bgCtx.globalAlpha = 0.1;
+      bgCtx.fillRect(xOf(hb.s) - slot / 2, pTop, (hb.i - hb.s + 1) * slot, pH - pTop);
+      bgCtx.globalAlpha = 1;
     }
 
     // Selected signal band
@@ -1411,10 +1557,14 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       const sb = sbRaw && patternSelected(sbRaw) ? sbRaw : null;
       const s0 = sb ? sb.s : sel;
       const e0 = sb ? sb.i : sel;
-      g.fillStyle = '#ffe066';
-      g.globalAlpha = 0.22;
-      g.fillRect(xOf(s0) - slot / 2, pTop, (e0 - s0 + 1) * slot, pH - pTop);
-      g.globalAlpha = 1;
+      bgCtx.fillStyle = '#ffe066';
+      bgCtx.globalAlpha = 0.22;
+      bgCtx.fillRect(xOf(s0) - slot / 2, pTop, (e0 - s0 + 1) * slot, pH - pTop);
+      bgCtx.globalAlpha = 1;
+    }
+
+    if (bgG) {
+      bgG.restore();
     }
 
     // Session & Opening Range overlays
@@ -1884,6 +2034,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
 
     // High / Low & Open Reference Levels (24h, Today Open H/L, Week/Month H/L, Prev Periods, Larger TF Candle H/L)
     const placedDayBoxes: { y0: number; y1: number }[] = [];
+    let chg24hLeftBox: CanvasRectBox | null = null;
     const hasAnyRefLevels = Boolean(
       refVisible &&
         ((st.dayLevelsOn !== false && dayLevels) ||
@@ -2126,6 +2277,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
             by = clamp(baseBy + dir * step * (bh + 2), minBy, maxBy);
           }
           placedDayBoxes.push({ y0: by, y1: by + bh });
+          chg24hLeftBox = { x0: bx, y0: by, x1: bx + tw, y1: by + bh };
 
           g.beginPath();
           g.roundRect(bx, by, tw, bh, 3);
@@ -2547,6 +2699,94 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       }
     }
 
+    // Auto-Fibonacci Retracement & Extension Overlay
+    if (!isClean && st.autoFibOn) {
+      drawAutoFibonacciOverlay({
+        ctx: g,
+        candles: c,
+        i0,
+        i1,
+        xOf,
+        yOf,
+        plotLeftX: leftLabelX + 2,
+        plotRightX: W - padR,
+        plotTopY: pTop,
+        plotHeight: pH,
+        colors: C,
+        formatPrice: fp,
+      });
+    }
+
+    // On-Chart RSI & MACD Divergence Trendlines & Markers
+    if (!isClean && st.divergencesOn && latestRef.current.divSegments.length > 0) {
+      drawChartDivergenceOverlay({
+        ctx: g,
+        segments: latestRef.current.divSegments,
+        i0,
+        i1,
+        xOf,
+        yOf,
+        plotLeftX: leftLabelX + 2,
+        plotRightX: W - padR,
+        plotTopY: pTop,
+        plotHeight: pH,
+        colors: C,
+      });
+    }
+
+    // On-Chart Price-Volume Divergence Trendlines & Diamond Pivot Callouts
+    if (!isClean && st.pvDivOn && latestRef.current.pvDivReport && latestRef.current.pvDivReport.segments.length > 0) {
+      drawPriceVolDivergenceOverlay({
+        ctx: g,
+        segments: latestRef.current.pvDivReport.segments,
+        i0,
+        i1,
+        xOf,
+        yOf,
+        plotLeftX: leftLabelX + 2,
+        plotRightX: W - padR,
+        plotTopY: pTop,
+        plotHeight: pH,
+        colors: C,
+      });
+    }
+
+    // On-Chart Volume Analysis Overlay (HVN/LVN Liquidity Shelves & Climax/Absorption Bars)
+    if (!isClean && st.volAnalysisOn && latestRef.current.chartVolAnalysis) {
+      drawChartVolumeOverlay({
+        ctx: g,
+        analysis: latestRef.current.chartVolAnalysis,
+        i0,
+        i1,
+        xOf,
+        yOf,
+        plotLeftX: leftLabelX + 2,
+        plotRightX: W - padR,
+        plotTopY: pTop,
+        plotHeight: pH,
+        colors: C,
+        formatPrice: fp,
+      });
+    }
+
+    // Quantitative 16-Engine AI Forecast Trajectory & ±1σ Cone (Right Projection Overlay)
+    if (!isClean && st.forecastOverlayOn && latestRef.current.chartForecast) {
+      drawChartForecastConeOverlay({
+        ctx: g,
+        forecast: latestRef.current.chartForecast,
+        candles: c,
+        xOf,
+        yOf,
+        plotLeftX: leftLabelX + 2,
+        plotRightX: W - padR,
+        plotTopY: pTop,
+        plotHeight: pH,
+        slotWidth: slot,
+        colors: C,
+        formatPrice: fp,
+      });
+    }
+
     // User-drawn TradingView drawings (Trend Line, Ray, H-Line, V-Line, Box, Channel, Arrow, Fib, Measure, Long/Short RR, Brush, Text)
     if (drawingsVisible) {
       renderChartDrawings({
@@ -2763,6 +3003,104 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       g.lineWidth = 1;
     }
 
+    // Net Position & Return badge on the left side of the current price line
+    if (latestRef.current.showTradeLines) {
+      const openTradesForSym = latestRef.current.simTrades.filter(
+        (t) =>
+          t.status === 'OPEN' &&
+          matchesChartSymbol(t.symbol, t.source, latestRef.current.sym, latestRef.current.src)
+      );
+      const holdingsForSym = latestRef.current.holdings.filter(
+        (h) =>
+          h.qty > 0 &&
+          matchesChartSymbol(h.symbol, h.source, latestRef.current.sym, latestRef.current.src)
+      );
+      const netPos = computeNetSymbolPosition(openTradesForSym, holdingsForSym, lastBar.c, 84.5);
+      if (netPos) {
+        const yCurPos = yOf(lastBar.c);
+        const parts = formatNetPositionLineParts(netPos, st.quickTradeShowPnl !== false);
+        const leftBadgeNearCur =
+          chg24hLeftBox != null &&
+          Math.abs((chg24hLeftBox.y0 + chg24hLeftBox.y1) / 2 - yCurPos) < 18;
+        const leftAnchorX = leftBadgeNearCur
+          ? chg24hLeftBox!.x1 + 4
+          : leftLabelX + 4;
+
+        const occupiedBoxes: CanvasRectBox[] = [];
+        if (chg24hLeftBox) {
+          occupiedBoxes.push(chg24hLeftBox);
+        }
+        if (clusterRect) {
+          occupiedBoxes.push({
+            x0: clusterRect.x,
+            y0: clusterRect.y,
+            x1: clusterRect.x + clusterRect.w,
+            y1: clusterRect.y + clusterRect.h,
+          });
+        }
+        if (ltfZoomRect) {
+          occupiedBoxes.push({
+            x0: ltfZoomRect.x,
+            y0: ltfZoomRect.y,
+            x1: ltfZoomRect.x + ltfZoomRect.w,
+            y1: ltfZoomRect.y + ltfZoomRect.h,
+          });
+        }
+        if (yCurPos >= pTop - 2 && yCurPos <= pTop + pH + 2) {
+          const halfBarW = Math.max(2, slot * 0.45);
+          for (let ci = i0; ci <= i1; ci++) {
+            const bar = c[ci];
+            if (!bar) continue;
+            const yH = yOf(bar.h);
+            const yL = yOf(bar.l);
+            const topY = Math.min(yH, yL);
+            const botY = Math.max(yH, yL);
+            if (botY < yCurPos - 14 || topY > yCurPos + 14) continue;
+            const cxBar = xOf(ci);
+            occupiedBoxes.push({
+              x0: cxBar - halfBarW,
+              y0: topY,
+              x1: cxBar + halfBarW,
+              y1: botY,
+            });
+          }
+          for (const tr of openTradesForSym) {
+            const pts = [tr.entryPrice, tr.stopLoss, tr.takeProfit, tr.tp1Price];
+            for (const pVal of pts) {
+              if (pVal == null || !Number.isFinite(pVal) || pVal <= 0) continue;
+              const yLineP = yOf(pVal);
+              if (Math.abs(yLineP - yCurPos) < 12) {
+                occupiedBoxes.push({
+                  x0: leftAnchorX,
+                  y0: yLineP - 2,
+                  x1: Math.min(W - padR, leftAnchorX + 240),
+                  y1: yLineP + 2,
+                });
+              }
+            }
+          }
+        }
+
+        drawCurrentPricePositionTag({
+          ctx: g,
+          yCur: yCurPos,
+          leftAnchorX,
+          plotRightX: Math.max(0, W - padR),
+          plotTopY: pTop,
+          plotHeight: pH,
+          sideTag: parts.sideTag,
+          qtyText: parts.qtyText,
+          returnText: parts.returnText,
+          compactReturnText: parts.compactReturnText,
+          netSide: parts.netSide,
+          isProfit: parts.isProfit,
+          colors: C,
+          occupiedBoxes,
+          compact: W < 640,
+        });
+      }
+    }
+
     // Inside-left vertical price axis (ticks, line value badges, live price pill, hover crosshair price badge)
     drawInsideLeftAxis({
       ctx: g,
@@ -2776,6 +3114,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       layout: leftAxisLayout,
       levelBadges: allAxisBadges,
       maxTicks: clamp(Math.floor(pH / 58), 4, 8),
+      fixedStep: safeFixedStep,
     });
 
     g.restore();
@@ -2784,6 +3123,29 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     const plotLeftBoundaryX = Math.min(W - padR - 40, leftLabelX + 2);
     const plotRightBoundaryX = Math.max(0, W - padR);
     if (st.sessionAxisOn !== false) {
+      if (bgG && st.sessionAxisLinesOn !== false) {
+        drawGlobalSessionXAxis({
+          ctx: bgG,
+          candles: c,
+          tf: latestRef.current.tf,
+          visibleFromIdx: lr.from,
+          visibleToIdx: lr.to,
+          slotPx: slot,
+          plotLeftX: plotLeftBoundaryX,
+          plotRightX: plotRightBoundaryX,
+          plotTopY: pTop,
+          axisTopY: pH,
+          axisBottomY: H,
+          xOfLogical: xOf,
+          theme: latestRef.current.theme,
+          bgColor: C.bg,
+          textColor: C.tx,
+          mutedColor: C.mute,
+          enabledMarkets: st.sessionAxisMarkets,
+          showVerticalLines: true,
+          layer: 'lines-only',
+        });
+      }
       drawGlobalSessionXAxis({
         ctx: g,
         candles: c,
@@ -2803,6 +3165,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
         mutedColor: C.mute,
         enabledMarkets: st.sessionAxisMarkets,
         showVerticalLines: st.sessionAxisLinesOn !== false,
+        layer: bgG ? 'axis-only' : 'all',
       });
     }
 
@@ -2906,6 +3269,23 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     settings.lowerTfZoomTf,
     settings.higherTfCandleOn,
     settings.higherTfCandleTf,
+    settings.yAxisMode,
+    settings.yAxisStep,
+    settings.yAxisSpan,
+    settings.yAxisGridOn,
+    settings.quickTradeShowPnl,
+    settings.autoFibOn,
+    settings.divergencesOn,
+    settings.forecastOverlayOn,
+    settings.volAnalysisOn,
+    settings.pvDivOn,
+    chartForecast,
+    divSegments,
+    chartVolAnalysis,
+    pvDivReport,
+    simTrades,
+    holdings,
+    showTradeLines,
     relevantMacroEvents,
     scheduleOverlay,
   ]);
@@ -3571,6 +3951,14 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     g.lineTo(cssW - 16, headH - 1);
     g.stroke();
 
+    const bgCv = bgCvRef.current;
+    if (bgCv && bgCv.width > 0 && bgCv.height > 0) {
+      try {
+        g.drawImage(bgCv, 0, headH, cssW, chartH);
+      } catch {
+        // ignore
+      }
+    }
     try {
       g.drawImage(lw.chart.takeScreenshot(), 0, headH, cssW, chartH);
     } catch {
@@ -3704,12 +4092,15 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     const chart = LWC.createChart(host, {
       autoSize: true,
       layout: {
-        background: { type: LWC.ColorType.Solid, color: C.bg },
+        background: { type: LWC.ColorType.Solid, color: 'rgba(0, 0, 0, 0)' },
         textColor: C.mute,
         fontFamily: '"JetBrains Mono", ui-monospace, monospace',
         fontSize: 11,
       },
-      grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
+      grid: {
+        vertLines: { color: C.grid },
+        horzLines: { color: C.grid, visible: latestRef.current.settings.yAxisGridOn === false },
+      },
       crosshair: {
         mode: 0,
         vertLine: { color: C.mute, labelBackgroundColor: C.mute, style: 3, width: 1 },
@@ -3719,6 +4110,10 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
         visible: false,
         borderVisible: false,
         minimumWidth: 0,
+        mode:
+          latestRef.current.settings.yAxisMode === 'log'
+            ? LWC.PriceScaleMode.Logarithmic
+            : LWC.PriceScaleMode.Normal,
         scaleMargins: { top: 0.04, bottom: 0.11 },
       },
       leftPriceScale: {
@@ -3883,19 +4278,32 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     };
   }, [applyView, scheduleOverlay, recordRange, autoScrollPausedRef]);
 
-  // Update theme colors & chart timezone when `theme` or `chartTz` changes
+  // Update theme colors, chart timezone, and Y-axis mode/grid when settings change
   useEffect(() => {
     const lw = lwRef.current;
     if (!lw.chart) return;
     const C = getCssColors(theme);
+    const horzGridVisible = settings.yAxisGridOn === false;
+    const priceMode =
+      settings.yAxisMode === 'log' ? LWC.PriceScaleMode.Logarithmic : LWC.PriceScaleMode.Normal;
     const opts = (isPane: boolean) => ({
-      layout: { background: { type: LWC.ColorType.Solid, color: C.bg }, textColor: C.mute },
-      grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
+      layout: {
+        background: { type: LWC.ColorType.Solid, color: isPane ? C.bg : 'rgba(0, 0, 0, 0)' },
+        textColor: C.mute,
+      },
+      grid: {
+        vertLines: { color: C.grid },
+        horzLines: { color: C.grid, visible: isPane ? true : horzGridVisible },
+      },
       crosshair: {
         vertLine: { color: C.mute, labelBackgroundColor: C.mute },
         horzLine: { color: C.mute, labelBackgroundColor: C.mute },
       },
-      rightPriceScale: { visible: false, borderColor: C.line },
+      rightPriceScale: {
+        visible: false,
+        borderColor: C.line,
+        ...(isPane ? {} : { mode: priceMode }),
+      },
       leftPriceScale: { visible: false, borderColor: C.line },
       timeScale: {
         borderColor: C.line,
@@ -3911,7 +4319,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       if (p.chart) p.chart.applyOptions(opts(true));
     }
     scheduleOverlay();
-  }, [theme, chartTz, scheduleOverlay]);
+  }, [theme, chartTz, settings.yAxisGridOn, settings.yAxisMode, scheduleOverlay]);
 
   const matchesChartSym = useCallback(
     (itemSym: string, itemSrc?: string) => {
@@ -4147,13 +4555,18 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       const needsBbSeries = settings.bbOn;
       const needsPriceIndSeries =
         settings.ema9_200 ||
+        settings.showEmaRibbon ||
         settings.showSMA ||
         settings.showHMA ||
+        settings.showKama ||
         settings.showVWMA ||
         settings.showVWAP ||
+        settings.showAvwap ||
         settings.showVwapBands ||
         settings.showIchi ||
         settings.showST ||
+        settings.showChandelier ||
+        settings.showLinReg ||
         settings.showKC ||
         settings.showDC;
       const needsPanesSeries =
@@ -4338,13 +4751,36 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
 
       const px = candles[n - 1].c;
       const prec = px >= 1000 ? 2 : px >= 1 ? 4 : px >= 0.01 ? 6 : 8;
-      if (lw.prec !== prec) {
-        lw.prec = prec;
-        lw.main.applyOptions({
-          priceFormat: { type: 'price', precision: prec, minMove: Math.pow(10, -prec) },
-        });
-      }
-      if (symChanged) {
+      const safeSpan =
+        settings.yAxisMode !== 'log' ? resolveSafeAxisSpan(settings.yAxisSpan, px) : 0;
+      const yScaleChanged =
+        prevSync?.settingsRef?.yAxisSpan !== settings.yAxisSpan ||
+        prevSync?.settingsRef?.yAxisMode !== settings.yAxisMode;
+      lw.main.applyOptions({
+        ...(lw.prec !== prec
+          ? { priceFormat: { type: 'price', precision: prec, minMove: Math.pow(10, -prec) } }
+          : {}),
+        autoscaleInfoProvider:
+          safeSpan > 0
+            ? (original: () => any) => {
+                const info = typeof original === 'function' ? original() : null;
+                if (!info || !info.priceRange) return info;
+                const { minValue, maxValue } = info.priceRange;
+                const curSpan = maxValue - minValue;
+                if (!Number.isFinite(curSpan) || curSpan >= safeSpan) return info;
+                const mid = (minValue + maxValue) / 2;
+                return {
+                  ...info,
+                  priceRange: {
+                    minValue: mid - safeSpan / 2,
+                    maxValue: mid + safeSpan / 2,
+                  },
+                };
+              }
+            : undefined,
+      });
+      lw.prec = prec;
+      if (symChanged || safeSpan > 0 || yScaleChanged) {
         lw.chart.priceScale('right').applyOptions({ autoScale: true });
       }
 
@@ -4399,6 +4835,11 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       } else {
         setLine('vwap', null);
       }
+      if (priceInd && settings.showAvwap) {
+        setLine('avwap', priceInd.avwapSwing, '#0ea5e9', 2, 1);
+      } else {
+        setLine('avwap', null);
+      }
       if (priceInd && settings.showVwapBands) {
         setLine('vwapU', priceInd.vwapUp, C.acc2, 1, 2);
         setLine('vwapL', priceInd.vwapLo, C.acc2, 1, 2);
@@ -4444,6 +4885,43 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       } else {
         setLine('dcH', null);
         setLine('dcL', null);
+      }
+      if (priceInd && settings.showEmaRibbon) {
+        setLine('ema21', priceInd.ema21, '#06b6d4', 1);
+        setLine('ema55', priceInd.ema55, '#3b82f6', 1);
+        setLine('ema100', priceInd.ema100, '#a855f7', 1);
+        setLine('ema200R', priceInd.ema200, '#f43f5e', 2);
+      } else {
+        ['ema21', 'ema55', 'ema100', 'ema200R'].forEach((k) => setLine(k, null));
+      }
+      if (priceInd && settings.showKama) {
+        setLine('kama20', priceInd.kama20, '#f97316', 2);
+      } else {
+        setLine('kama20', null);
+      }
+      if (priceInd && settings.showChandelier) {
+        setLine(
+          'chLong',
+          priceInd.chandelier.map((v, i) => (priceInd.chandelierDir[i] === 1 ? v : null)),
+          '#10b981',
+          2
+        );
+        setLine(
+          'chShort',
+          priceInd.chandelier.map((v, i) => (priceInd.chandelierDir[i] === -1 ? v : null)),
+          '#ef4444',
+          2
+        );
+      } else {
+        setLine('chLong', null);
+        setLine('chShort', null);
+      }
+      if (priceInd && settings.showLinReg) {
+        setLine('lrMid', priceInd.linregMid, '#38bdf8', 1, 2);
+        setLine('lrUp', priceInd.linregUp, '#f59e0b', 1, 3);
+        setLine('lrLo', priceInd.linregLo, '#f59e0b', 1, 3);
+      } else {
+        ['lrMid', 'lrUp', 'lrLo'].forEach((k) => setLine(k, null));
       }
       setLine('compare', compareSeriesData?.aligned ?? null, '#a855f7', 2, 0);
 
@@ -4844,16 +5322,31 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
       }
     };
 
-    for (const t of simTrades) {
-      if (t.status !== 'OPEN' || !matchesChartSym(t.symbol, t.source)) continue;
+    const matchingOpenTrades = simTrades.filter(
+      (t) => t.status === 'OPEN' && matchesChartSym(t.symbol, t.source)
+    );
+    const liveMarkPrice = candles[candles.length - 1]?.c || 0;
+    for (const t of matchingOpenTrades) {
       const isLong = t.side === 'LONG';
-      const markPrice = candles[candles.length - 1]?.c || t.entryPrice;
+      const markPrice = liveMarkPrice || t.entryPrice;
       const usdInr = 84.5;
       const title = formatQuickTradeLineTitle(t, markPrice, usdInr, settings.quickTradeShowPnl !== false);
       addPL(t.entryPrice, isLong ? '#10b981' : '#ef4444', title, 2, 0);
       addPL(t.stopLoss, '#f43f5e', 'SL', 1, 2);
       if (t.tp1Price && !t.tp1Executed) addPL(t.tp1Price, '#10b981', 'TP1', 1, 1);
       addPL(t.takeProfit, '#10b981', 'TP', 1, 2);
+    }
+    if (matchingOpenTrades.length >= 2) {
+      const netPos = computeNetSymbolPosition(matchingOpenTrades, [], liveMarkPrice, 84.5);
+      if (netPos && netPos.avgEntry != null) {
+        addPL(
+          netPos.avgEntry,
+          '#38bdf8',
+          `NET AVG (${formatLotQty(netPos.netQty)})`,
+          2,
+          1
+        );
+      }
     }
 
     for (const o of simOrders) {
@@ -4886,6 +5379,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
     tf,
     dataSource,
     settings.ctype,
+    settings.quickTradeShowPnl,
     candles.length,
     candles[candles.length - 1]?.c,
     showTradeLines,
@@ -5147,7 +5641,12 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
             });
           }}
         >
-          <div ref={lwcHostRef} className="w-full h-full" />
+          <canvas
+            ref={bgCvRef}
+            className="absolute inset-0 z-0 pointer-events-none"
+            aria-hidden="true"
+          />
+          <div ref={lwcHostRef} className="relative z-[1] w-full h-full" />
 
           {/* 1-Click Quick Trade Execution Widget on Chart */}
           {settings.quickTradeOn !== false && candles.length > 0 && (() => {
@@ -5165,8 +5664,17 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
             });
             const leverage = settings.quickTradeLeverage || 150;
             const currency = src === 'nse' ? 'INR' : 'USD';
-            const notionalUsd = (ask * qty) / (currency === 'INR' ? 84.5 : 1);
-            const marginNeeded = notionalUsd / leverage;
+            const fxDiv = currency === 'INR' ? 84.5 : 1;
+            const buyNotionalUsd = (ask * qty) / fxDiv;
+            const buyMarginNeeded = buyNotionalUsd / leverage;
+            const buyEntryFeeUsd = Number(
+              ((buyNotionalUsd * DEFAULT_TAKER_FEE_PCT) / 100).toFixed(2)
+            );
+            const sellNotionalUsd = (bid * qty) / fxDiv;
+            const sellMarginNeeded = sellNotionalUsd / leverage;
+            const sellEntryFeeUsd = Number(
+              ((sellNotionalUsd * DEFAULT_TAKER_FEE_PCT) / 100).toFixed(2)
+            );
 
             const slTpOn = settings.quickTradeSlTpOn !== false;
             const slPct = settings.quickTradeSlPct ?? 1.5;
@@ -5186,11 +5694,12 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                   stopLoss: buyTargets.slPrice,
                   takeProfit: buyTargets.tpPrice,
                   leverage,
-                  marginUsedUsd: marginNeeded,
+                  feePaidUsd: buyEntryFeeUsd,
+                  marginUsedUsd: buyMarginNeeded,
                   currency,
                   notes: `1-Click Quick Trade LONG (${leverage}x${slTpOn ? `, SL:${slPct}%, TP:${tpPct}%` : ''})`,
                 });
-                onToast(`Quick Trade: Bought ${formatLotQty(qty)} ${sym} @ ${fp(ask)} (${leverage}x)`);
+                onToast(`Quick Trade: Bought ${formatLotQty(qty)} ${sym} @ ${fp(ask)} (${leverage}x · Fee -$${buyEntryFeeUsd.toFixed(2)})`);
               } catch (err: any) {
                 onToast(err?.message || 'Failed to execute quick trade');
               }
@@ -5207,11 +5716,12 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                   stopLoss: sellTargets.slPrice,
                   takeProfit: sellTargets.tpPrice,
                   leverage,
-                  marginUsedUsd: marginNeeded,
+                  feePaidUsd: sellEntryFeeUsd,
+                  marginUsedUsd: sellMarginNeeded,
                   currency,
                   notes: `1-Click Quick Trade SHORT (${leverage}x${slTpOn ? `, SL:${slPct}%, TP:${tpPct}%` : ''})`,
                 });
-                onToast(`Quick Trade: Sold ${formatLotQty(qty)} ${sym} @ ${fp(bid)} (${leverage}x)`);
+                onToast(`Quick Trade: Sold ${formatLotQty(qty)} ${sym} @ ${fp(bid)} (${leverage}x · Fee -$${sellEntryFeeUsd.toFixed(2)})`);
               } catch (err: any) {
                 onToast(err?.message || 'Failed to execute quick trade');
               }
@@ -5221,9 +5731,37 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
               (t) => t.status === 'OPEN' && matchesChartSym(t.symbol, t.source)
             );
 
+            const qtLeftClass =
+              leftHudBucket === 104
+                ? 'left-[104px]'
+                : leftHudBucket === 88
+                ? 'left-[88px]'
+                : leftHudBucket === 74
+                ? 'left-[74px]'
+                : 'left-[64px]';
+
+            if (!quickTradeExpanded) {
+              return (
+                <button
+                  type="button"
+                  onClick={() => toggleQuickTradeExpanded(true)}
+                  title="Show Buy / Sell Quick Trade buttons"
+                  aria-label="Show Buy / Sell Quick Trade buttons"
+                  className={`absolute top-2 ${qtLeftClass} z-30 w-7 h-7 rounded-md border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-md text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer flex items-center justify-center`}
+                >
+                  <ChevronDown className="w-4 h-4" />
+                  {activeSymbolTrades.length > 0 && (
+                    <span className="absolute -top-1 -right-1 px-1 rounded-full bg-blue-600 text-white font-mono text-[8px] leading-tight">
+                      {activeSymbolTrades.length}
+                    </span>
+                  )}
+                </button>
+              );
+            }
+
             return (
-              <div className="absolute top-2 left-2 z-30 flex flex-col gap-1 p-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-xl text-xs w-[180px] max-w-[calc(100vw-2rem)]">
-                {/* 1-Click Compact Buy / Sell Buttons + Control Icon */}
+              <div className={`absolute top-2 ${qtLeftClass} z-30 flex flex-col gap-1 p-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-xl text-xs w-[204px] max-w-[calc(100%-5.5rem)]`}>
+                {/* 1-Click Compact Buy / Sell Buttons + Control Icon + Hide Toggle */}
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
@@ -5245,7 +5783,7 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                     type="button"
                     onClick={() => setChartPositionsOpen(!chartPositionsOpen)}
                     title={chartPositionsOpen ? "Close Live Trade Control" : "Control Open Live Trades"}
-                    className={`relative px-2 py-1.5 rounded border transition-colors cursor-pointer flex items-center justify-center shrink-0 ${
+                    className={`relative px-1.5 py-1.5 rounded border transition-colors cursor-pointer flex items-center justify-center shrink-0 ${
                       activeSymbolTrades.length > 0
                         ? 'border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400 font-bold'
                         : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -5257,6 +5795,15 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                         {activeSymbolTrades.length}
                       </span>
                     )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleQuickTradeExpanded(false)}
+                    title="Hide Buy / Sell buttons"
+                    aria-label="Hide Buy / Sell buttons"
+                    className="px-1 py-1.5 rounded border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer flex items-center justify-center shrink-0"
+                  >
+                    <ChevronUp className="w-3.5 h-3.5" />
                   </button>
                 </div>
 
@@ -5282,6 +5829,28 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                       </div>
                     ) : (
                       <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                        {activeSymbolTrades.length >= 2 && (() => {
+                          const netPos = computeNetSymbolPosition(activeSymbolTrades, [], lastClose, 84.5);
+                          if (!netPos) return null;
+                          const netParts = formatNetPositionLineParts(netPos, settings.quickTradeShowPnl !== false);
+                          return (
+                            <div className="p-1.5 rounded-lg border border-blue-500/30 bg-blue-500/5 space-y-0.5 text-[10px]">
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="font-bold text-slate-700 dark:text-slate-200 font-mono">
+                                  {netParts.sideTag} · {netParts.qtyText}
+                                </span>
+                                {netPos.avgEntry != null && (
+                                  <span className="font-mono text-[9.5px] text-slate-400">
+                                    Avg {fp(netPos.avgEntry)}
+                                  </span>
+                                )}
+                              </div>
+                              <div className={`font-mono font-bold text-[10.5px] ${netParts.isProfit ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                                {netParts.returnText}
+                              </div>
+                            </div>
+                          );
+                        })()}
                         {activeSymbolTrades.map((t) => {
                           const mtm = computeSimTradeMtm(t, lastClose, 84.5);
                           const isLong = t.side === 'LONG';
@@ -5348,8 +5917,11 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                                     type="button"
                                     onClick={async () => {
                                       try {
-                                        await partialCloseSimTrade(t, 50, lastClose, mtm.pnlUsd * 0.5);
-                                        onToast(`Closed 50% (${formatSignedUsd(mtm.pnlUsd * 0.5)})`);
+                                        const exitFeeUsd = Number((mtm.estExitFeeUsd * 0.5).toFixed(2));
+                                        await partialCloseSimTrade(t, 50, lastClose, mtm.grossPnlUsd * 0.5, {
+                                          feeUsd: exitFeeUsd,
+                                        });
+                                        onToast(`Closed 50% (${formatSignedUsd(mtm.pnlUsd * 0.5)} net)`);
                                       } catch (err: any) {
                                         onToast(err?.message || 'Failed to partially close');
                                       }
@@ -5363,8 +5935,9 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                                     type="button"
                                     onClick={async () => {
                                       try {
-                                        await closeSimTrade(t, lastClose, mtm.pnlUsd);
-                                        onToast(`Closed trade @ ${fp(lastClose)} (${formatSignedUsd(mtm.pnlUsd)})`);
+                                        const exitFeeUsd = Number(mtm.estExitFeeUsd.toFixed(2));
+                                        await closeSimTrade(t, lastClose, mtm.grossPnlUsd, exitFeeUsd);
+                                        onToast(`Closed trade @ ${fp(lastClose)} (${formatSignedUsd(mtm.pnlUsd)} net)`);
                                       } catch (err: any) {
                                         onToast(err?.message || 'Failed to close');
                                       }
@@ -5453,8 +6026,28 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
           <div
             className={`absolute top-2 z-20 flex flex-col items-start gap-1 pointer-events-none ${
               settings.quickTradeOn !== false && candles.length > 0
-                ? 'left-[196px] max-w-[calc(100%-20.5rem)]'
-                : 'left-2 max-w-[calc(100%-9.5rem)]'
+                ? quickTradeExpanded
+                  ? leftHudBucket === 104
+                    ? 'left-[316px] max-w-[calc(100%-28rem)]'
+                    : leftHudBucket === 88
+                    ? 'left-[300px] max-w-[calc(100%-27rem)]'
+                    : leftHudBucket === 74
+                    ? 'left-[286px] max-w-[calc(100%-26rem)]'
+                    : 'left-[276px] max-w-[calc(100%-25.5rem)]'
+                  : leftHudBucket === 104
+                  ? 'left-[140px] max-w-[calc(100%-17rem)]'
+                  : leftHudBucket === 88
+                  ? 'left-[124px] max-w-[calc(100%-16rem)]'
+                  : leftHudBucket === 74
+                  ? 'left-[110px] max-w-[calc(100%-15rem)]'
+                  : 'left-[100px] max-w-[calc(100%-14.5rem)]'
+                : leftHudBucket === 104
+                ? 'left-[104px] max-w-[calc(100%-14.5rem)]'
+                : leftHudBucket === 88
+                ? 'left-[88px] max-w-[calc(100%-13.5rem)]'
+                : leftHudBucket === 74
+                ? 'left-[74px] max-w-[calc(100%-12.5rem)]'
+                : 'left-[64px] max-w-[calc(100%-12rem)]'
             }`}
           >
             {candles.length > 0 && activeBar && (
@@ -5528,6 +6121,214 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                 </button>
               </div>
             )}
+
+            {/* Live Chart Technical Analysis Strip (24-Indicator Consensus, Regime, 4x HTF, Divergence & 1σ Move) */}
+            {!settings.cleanChart && settings.chartRegimeHudOn && chartForecast && (() => {
+              const ic = chartForecast.indicatorSummary;
+              const tot = Math.max(1, ic.totalCount);
+              const bullW = (ic.bullishCount / tot) * 60;
+              const neuW = (ic.neutralCount / tot) * 60;
+              const bearW = Math.max(0, 60 - bullW - neuW);
+              const biasCls =
+                chartForecast.bias === 'BULLISH'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : chartForecast.bias === 'BEARISH'
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-amber-600 dark:text-amber-400';
+              return (
+                <div className="pointer-events-auto hidden md:inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-md bg-[var(--chart)]/90 backdrop-blur-xs border border-slate-200/70 dark:border-slate-800/80 shadow-2xs text-[10px] font-mono tabular-nums max-w-full">
+                  <span className={`font-bold ${biasCls}`}>
+                    {chartForecast.bias} ({chartForecast.confidencePct}%)
+                  </span>
+                  <span className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className="inline-flex items-center gap-1.5" title="24-Indicator Live Consensus (Buy / Neutral / Sell)">
+                    <svg width="60" height="5" viewBox="0 0 60 5" className="rounded-full overflow-hidden shrink-0">
+                      <rect x="0" y="0" width={bullW} height="5" fill="#10b981" />
+                      <rect x={bullW} y="0" width={neuW} height="5" fill="#f59e0b" />
+                      <rect x={bullW + neuW} y="0" width={bearW} height="5" fill="#ef4444" />
+                    </svg>
+                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{ic.bullishCount}B</span>
+                    <span className="text-slate-400">{ic.neutralCount}N</span>
+                    <span className="text-rose-500 font-semibold">{ic.bearishCount}S</span>
+                  </span>
+                  <span className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className="text-slate-700 dark:text-slate-200">
+                    {chartForecast.situation.regime}
+                  </span>
+                  <span className="text-slate-300 dark:text-slate-700">·</span>
+                  <span
+                    className={
+                      chartForecast.htfAlignment.trendBias === 'BULLISH'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : chartForecast.htfAlignment.trendBias === 'BEARISH'
+                          ? 'text-rose-500'
+                          : 'text-slate-500'
+                    }
+                  >
+                    {chartForecast.htfAlignment.tfLabel}: {chartForecast.htfAlignment.trendBias}
+                  </span>
+                  {chartForecast.divergence.kind !== 'None' && (
+                    <>
+                      <span className="text-slate-300 dark:text-slate-700">·</span>
+                      <span
+                        className={`font-semibold ${
+                          chartForecast.divergence.strength >= 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-500'
+                        }`}
+                      >
+                        {chartForecast.divergence.kind}
+                      </span>
+                    </>
+                  )}
+                  <span className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    1σ ±{chartForecast.expectedMove.oneSigmaPct.toFixed(2)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ forecastOverlayOn: !settings.forecastOverlayOn })}
+                    title="Toggle on-chart forecast cone"
+                    className={`px-1.5 py-0.5 rounded border text-[9.5px] font-semibold cursor-pointer ${
+                      settings.forecastOverlayOn
+                        ? 'border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Cone
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ autoFibOn: !settings.autoFibOn })}
+                    title="Toggle Auto-Fibonacci levels"
+                    className={`px-1.5 py-0.5 rounded border text-[9.5px] font-semibold cursor-pointer ${
+                      settings.autoFibOn
+                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Fib
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ volAnalysisOn: !settings.volAnalysisOn })}
+                    title="Toggle Volume Climax, Absorption & HVN/LVN overlay"
+                    className={`px-1.5 py-0.5 rounded border text-[9.5px] font-semibold cursor-pointer ${
+                      settings.volAnalysisOn
+                        ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Vol
+                  </button>
+                </div>
+              );
+            })()}
+
+            {/* Live Chart Volume Pressure & Price-Vol Divergence Strip */}
+            {!settings.cleanChart && (settings.volAnalysisOn || settings.chartRegimeHudOn || settings.pvDivOn) && chartVolAnalysis && (() => {
+              const buyW = Math.round((chartVolAnalysis.buyVolPct / 100) * 44);
+              const sellW = Math.max(0, 44 - buyW);
+              const rvolCls =
+                chartVolAnalysis.rvolTier === 'Climax'
+                  ? 'text-amber-600 dark:text-amber-400 font-bold'
+                  : chartVolAnalysis.rvolTier === 'High'
+                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                    : chartVolAnalysis.rvolTier === 'Dry'
+                      ? 'text-slate-400'
+                      : 'text-slate-700 dark:text-slate-200';
+              const cvdCls =
+                chartVolAnalysis.cvdTrend === 'Rising' || chartVolAnalysis.cvdTrend === 'Bull Div'
+                  ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                  : 'text-rose-500 font-semibold';
+              const pvCls =
+                pvDivReport?.bias === 'bull'
+                  ? 'text-cyan-600 dark:text-cyan-400 font-semibold'
+                  : pvDivReport?.bias === 'bear'
+                    ? 'text-rose-500 font-semibold'
+                    : 'text-slate-500 dark:text-slate-400';
+              return (
+                <div className="pointer-events-auto hidden md:inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-md bg-[var(--chart)]/90 backdrop-blur-xs border border-slate-200/70 dark:border-slate-800/80 shadow-2xs text-[10px] font-mono tabular-nums max-w-full">
+                  <span className="font-semibold text-cyan-600 dark:text-cyan-400">
+                    {chartVolAnalysis.regimeLabel}
+                  </span>
+                  <span className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className={rvolCls} title="20-bar Relative Volume">
+                    RVOL {chartVolAnalysis.rvolNow.toFixed(2)}× ({chartVolAnalysis.rvolTier})
+                  </span>
+                  <span className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className="inline-flex items-center gap-1.5" title="Estimated 20-bar Buy vs Sell Volume Pressure">
+                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                      {chartVolAnalysis.buyVolPct.toFixed(0)}%B
+                    </span>
+                    <svg width="44" height="5" viewBox="0 0 44 5" className="rounded-full overflow-hidden shrink-0">
+                      <rect x="0" y="0" width={buyW} height="5" fill="#10b981" />
+                      <rect x={buyW} y="0" width={sellW} height="5" fill="#ef4444" />
+                    </svg>
+                    <span className="text-rose-500 font-semibold">
+                      {chartVolAnalysis.sellVolPct.toFixed(0)}%S
+                    </span>
+                  </span>
+                  <span className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className={cvdCls} title="Cumulative Volume Delta trend / divergence">
+                    CVD {chartVolAnalysis.cvdTrend}
+                  </span>
+                  {pvDivReport && (
+                    <>
+                      <span className="text-slate-300 dark:text-slate-700">·</span>
+                      <span className={pvCls} title={pvDivReport.summaryDetail}>
+                        PV Div: {pvDivReport.statusLabel} ({pvDivReport.spreadSigma >= 0 ? '+' : ''}
+                        {pvDivReport.spreadSigma.toFixed(1)}σ)
+                      </span>
+                    </>
+                  )}
+                  {chartVolAnalysis.hvnPrices[0] != null && (
+                    <>
+                      <span className="text-slate-300 dark:text-slate-700">·</span>
+                      <span className="text-slate-600 dark:text-slate-300">
+                        HVN1 {fp(chartVolAnalysis.hvnPrices[0])}
+                      </span>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ pvDivOn: !settings.pvDivOn })}
+                    title="Toggle Price-Volume Divergence lines on chart"
+                    className={`px-1.5 py-0.5 rounded border text-[9.5px] font-semibold cursor-pointer ${
+                      settings.pvDivOn
+                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    PV Div
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ vpOn: !settings.vpOn })}
+                    title="Toggle Volume Profile histogram"
+                    className={`px-1.5 py-0.5 rounded border text-[9.5px] font-semibold cursor-pointer ${
+                      settings.vpOn
+                        ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    VP
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ showAvwap: !settings.showAvwap })}
+                    title="Toggle Swing-Anchored VWAP"
+                    className={`px-1.5 py-0.5 rounded border text-[9.5px] font-semibold cursor-pointer ${
+                      settings.showAvwap
+                        ? 'border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-400'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    AVWAP
+                  </button>
+                </div>
+              );
+            })()}
           </div>
 
           {/* Chart Right-Click Price & Bar Context Menu */}
@@ -5672,9 +6473,10 @@ export const ChartContainer = memo(forwardRef<ChartHandle, ChartContainerProps>(
                         try {
                           const liveC = candles[candles.length - 1]?.c ?? ctxMenu.price;
                           const mtm = computeSimTradeMtm(pos, liveC, 84.5);
-                          await closeSimTrade(pos, liveC, mtm.pnlUsd);
+                          const exitFeeUsd = Number(mtm.estExitFeeUsd.toFixed(2));
+                          await closeSimTrade(pos, liveC, mtm.grossPnlUsd, exitFeeUsd);
                           setCtxMenu(null);
-                          onToast(`Market closed ${pos.side} position @ ${fp(liveC)} (${formatSignedUsd(mtm.pnlUsd)})`);
+                          onToast(`Market closed ${pos.side} position @ ${fp(liveC)} (${formatSignedUsd(mtm.pnlUsd)} net)`);
                         } catch (err: any) {
                           onToast(err?.message || 'Failed to close position');
                         }

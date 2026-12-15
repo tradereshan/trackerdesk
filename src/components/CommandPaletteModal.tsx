@@ -3,10 +3,13 @@ import {
   Activity,
   Bell,
   Bookmark,
+  Calculator,
   Compass,
+  FlaskConical,
   Play,
   RefreshCw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Sun,
   Volume2,
@@ -15,6 +18,7 @@ import {
 } from 'lucide-react';
 import { NavGroupId, SymbolSource, ViewId, WorkspacePreset } from '../types';
 import { ASSETS, NAV_GROUPS, VIEW_LABELS, YF_NAMES } from '../services/symbols';
+import { BACKTEST_STRATEGIES, BacktestStrategyId } from '../utils/backtestEngine';
 
 interface CommandPaletteModalProps {
   open: boolean;
@@ -30,6 +34,8 @@ interface CommandPaletteModalProps {
   onClose: () => void;
   onSelectSymbol: (sym: string, src: SymbolSource) => void;
   onSelectNav: (nav: NavGroupId, view?: ViewId) => void;
+  onOpenBacktest?: (strategyId?: BacktestStrategyId) => void;
+  onOpenToolsTab?: (tab: 'position' | 'monteCarlo' | 'taxFee' | 'margin') => void;
   onApplyPreset: (preset: WorkspacePreset) => void;
   onOpenPresetsModal: () => void;
   onOpenNotifications: () => void;
@@ -42,7 +48,7 @@ interface CommandPaletteModalProps {
   onExportChartPng: () => void;
 }
 
-type PaletteCategory = 'all' | 'symbols' | 'views' | 'presets' | 'actions';
+type PaletteCategory = 'all' | 'symbols' | 'views' | 'strategies' | 'presets' | 'actions';
 
 interface PaletteItem {
   id: string;
@@ -68,6 +74,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onClose,
   onSelectSymbol,
   onSelectNav,
+  onOpenBacktest,
+  onOpenToolsTab,
   onApplyPreset,
   onOpenPresetsModal,
   onOpenNotifications,
@@ -100,6 +108,33 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
     // 1. Actions
     list.push(
+      {
+        id: 'act-backtest',
+        category: 'actions',
+        title: `Backtest Strategies on ${sym}`,
+        subtitle: `Test ${BACKTEST_STRATEGIES.length} trend, volume & grid presets with Pyramiding/Averaging`,
+        badge: 'Backtester',
+        searchBlob: `backtest strategy grid pyramid average ${sym}`,
+        run: () => onOpenBacktest ? onOpenBacktest() : onSelectNav('tools', 'backtest'),
+      },
+      {
+        id: 'act-montecarlo',
+        category: 'actions',
+        title: 'Monte Carlo Drawdown Simulator',
+        subtitle: 'Stress-test win rate, R:R & Kelly sizing over 500–1,000 randomized paths',
+        badge: 'Risk Tool',
+        searchBlob: 'monte carlo kelly risk drawdown probability simulation',
+        run: () => onOpenToolsTab ? onOpenToolsTab('monteCarlo') : onSelectNav('tools', 'toolsCalc'),
+      },
+      {
+        id: 'act-possize',
+        category: 'actions',
+        title: `Position Size & Risk Calculator (${sym})`,
+        subtitle: 'Calculate exact units, margin & Half-Kelly from live price and SL',
+        badge: 'Calculator',
+        searchBlob: `position size risk kelly calculator units ${sym}`,
+        run: () => onOpenToolsTab ? onOpenToolsTab('position') : onSelectNav('tools', 'toolsCalc'),
+      },
       {
         id: 'act-sim',
         category: 'actions',
@@ -239,6 +274,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       });
     }
 
+    // 3b. Backtest Strategies (all 23 quant & grid strategies searchable directly)
+    for (const strat of BACKTEST_STRATEGIES) {
+      list.push({
+        id: `strat-${strat.id}`,
+        category: 'strategies',
+        title: strat.name,
+        subtitle: `${strat.tagline} · ${strat.description}`,
+        badge: strat.group.toUpperCase(),
+        searchBlob: `backtest strategy ${strat.name} ${strat.tagline} ${strat.description} ${strat.group}`.toLowerCase(),
+        run: () => (onOpenBacktest ? onOpenBacktest(strat.id) : onSelectNav('tools', 'backtest')),
+      });
+    }
+
     // 4. Symbols
     const seen = new Set<string>();
     for (const a of ASSETS) {
@@ -340,6 +388,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     onExportChartPng,
     onApplyPreset,
     onSelectNav,
+    onOpenBacktest,
+    onOpenToolsTab,
     onSelectSymbol,
   ]);
 
@@ -347,13 +397,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     const q = query.trim().toLowerCase();
     const base = cat === 'all' ? allItems : allItems.filter((i) => i.category === cat);
     if (!q) {
-      // Compact uncluttered initial view: Actions, Presets, top Views, top core Symbols
+      // Compact uncluttered initial view: Actions, Presets, top Views, top Strategies, core Symbols
       if (cat === 'all') {
-        const acts = base.filter((i) => i.category === 'actions').slice(0, 5);
-        const pres = base.filter((i) => i.category === 'presets').slice(0, 4);
-        const views = base.filter((i) => i.category === 'views').slice(0, 6);
-        const syms = base.filter((i) => i.category === 'symbols').slice(0, 8);
-        return [...acts, ...pres, ...views, ...syms];
+        const acts = base.filter((i) => i.category === 'actions').slice(0, 6);
+        const pres = base.filter((i) => i.category === 'presets').slice(0, 3);
+        const views = base.filter((i) => i.category === 'views').slice(0, 5);
+        const strats = base.filter((i) => i.category === 'strategies').slice(0, 4);
+        const syms = base.filter((i) => i.category === 'symbols').slice(0, 6);
+        return [...acts, ...pres, ...views, ...strats, ...syms];
       }
       return base.slice(0, 35);
     }
@@ -445,7 +496,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const iconFor = (item: PaletteItem) => {
     if (item.category === 'presets') return <Bookmark className="w-3.5 h-3.5 text-amber-500" />;
     if (item.category === 'views') return <Compass className="w-3.5 h-3.5 text-blue-500" />;
+    if (item.category === 'strategies') return <FlaskConical className="w-3.5 h-3.5 text-indigo-500" />;
     if (item.category === 'symbols') return <Activity className="w-3.5 h-3.5 text-emerald-500" />;
+    if (item.id === 'act-backtest') return <FlaskConical className="w-3.5 h-3.5 text-indigo-500" />;
+    if (item.id === 'act-montecarlo') return <ShieldCheck className="w-3.5 h-3.5 text-violet-500" />;
+    if (item.id === 'act-possize') return <Calculator className="w-3.5 h-3.5 text-blue-500" />;
     if (item.id === 'act-sim') return <Play className="w-3.5 h-3.5 text-emerald-500" />;
     if (item.id === 'act-alert' || item.id === 'act-notif')
       return <Bell className="w-3.5 h-3.5 text-amber-500" />;
@@ -503,6 +558,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 { id: 'all', label: 'All' },
                 { id: 'symbols', label: 'Tickers' },
                 { id: 'views', label: 'Screens' },
+                { id: 'strategies', label: 'Backtests' },
                 { id: 'presets', label: 'Presets' },
                 { id: 'actions', label: 'Actions' },
               ] as const

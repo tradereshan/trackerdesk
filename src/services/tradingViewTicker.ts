@@ -77,6 +77,17 @@ export const TV_MONITORED_TICKERS: TvTickerSpec[] = [
     threshold: 1.5,
   },
   {
+    tvTicker: 'TVC:US10Y',
+    name: 'US 10Y Bond Yield',
+    code: 'US10Y',
+    shortName: 'US10Y',
+    category: 'indices',
+    chartSym: '^TNX',
+    chartSrc: 'yf',
+    threshold: 1.8,
+    isSpecialWatch: true,
+  },
+  {
     tvTicker: 'NSE:NIFTY',
     name: 'Nifty 50',
     code: 'NIFTY',
@@ -890,6 +901,9 @@ export function getTickerMarketStatus(
   }
   if (id === 'TVC:HSI') {
     return cashMarketStatus(now, 'Asia/Hong_Kong', 9 * 60 + 30, 16 * 60);
+  }
+  if (id === 'TVC:US10Y') {
+    return globexStatus(now);
   }
   return cashMarketStatus(now, 'America/New_York', 9 * 60 + 30, 16 * 60);
 }

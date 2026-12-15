@@ -1,4 +1,5 @@
 import { PortfolioHoldingItem, SimTradeItem } from '../types';
+import { computeSimTradeMtm, DEFAULT_TAKER_FEE_PCT } from './quickTrade';
 
 export interface LiquidationCalcInput {
   side: 'LONG' | 'SHORT';
@@ -65,36 +66,106 @@ interface ClusterDef {
   match: (cleanSym: string) => boolean;
 }
 
+const METALS_EXACT = new Set([
+  'GC=F',
+  'SI=F',
+  'XAUUSDT',
+  'XAGUSDT',
+  'XAUTUSDT',
+  'XAUT',
+  'PAXGUSDT',
+  'PAXG',
+  'GLD',
+  'SLV',
+  'GOLD',
+  'SILVER',
+]);
+const ENERGY_EXACT = new Set(['CL=F', 'BZ=F', 'CLUSDT', 'NG=F', 'USO', 'CRUDEOIL', 'WTI', 'BRENT']);
+const US_MEGACAP_EXACT = new Set([
+  'AAPL',
+  'NVDA',
+  'MSFT',
+  'GOOGL',
+  'GOOG',
+  'AMZN',
+  'META',
+  'TSLA',
+  'AMD',
+  'NFLX',
+  '^IXIC',
+  '^NDX',
+  '^GSPC',
+  '^DJI',
+  'QQQ',
+  'SPY',
+]);
+const INDIA_EQ_EXACT = new Set([
+  '^NSEI',
+  '^NSEBANK',
+  'NIFTY',
+  'BANKNIFTY',
+  'RELIANCE',
+  'TCS',
+  'INFY',
+  'HDFCBANK',
+  'ICICIBANK',
+  'SBIN',
+  'LT',
+  'BHARTIARTL',
+]);
+const CRYPTO_BASES = new Set([
+  'BTC',
+  'ETH',
+  'SOL',
+  'BNB',
+  'XRP',
+  'ADA',
+  'AVAX',
+  'DOGE',
+  'LINK',
+  'SUI',
+  'TON',
+  'ZEC',
+  'LTC',
+  'BCH',
+  'DOT',
+  'TRX',
+  'UNI',
+  'NEAR',
+  'APT',
+  'ARB',
+  'OP',
+]);
+
+function normalizeClusterBase(sym: string): string {
+  return sym
+    .trim()
+    .toUpperCase()
+    .replace(/\.(NS|BO)$/i, '')
+    .replace(/(USDT|USDC|[-/]USD|=X|=F)$/i, '');
+}
+
 const CORRELATION_CLUSTERS: ClusterDef[] = [
   {
-    id: 'crypto-beta',
-    label: 'Crypto High-Beta Basket',
+    id: 'metals',
+    label: 'Precious Metals',
     match: (s) =>
-      /USDT$|USDC$|USD$/.test(s) ||
-      ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'AVAX', 'DOGE', 'LINK', 'SUI', 'TON'].some(
-        (b) => s.startsWith(b)
-      ),
+      METALS_EXACT.has(s) || /^(XAU|XAG|XAUT|PAXG)(USDT|USDC|[-/]?USD)?$/.test(s),
   },
   {
-    id: 'us-megacap',
-    label: 'US Tech & Indices',
+    id: 'energy',
+    label: 'Crude & Energy',
     match: (s) =>
-      [
-        'AAPL',
-        'NVDA',
-        'MSFT',
-        'GOOGL',
-        'GOOG',
-        'AMZN',
-        'META',
-        'TSLA',
-        'AMD',
-        'NFLX',
-        '^IXIC',
-        '^GSPC',
-        'QQQ',
-        'SPY',
-      ].includes(s),
+      ENERGY_EXACT.has(s) || /^(CL|BZ|NG)(USDT|USDC|[-/]?USD)?$/.test(s),
+  },
+  {
+    id: 'fx-macro',
+    label: 'Global FX & Dollar',
+    match: (s) =>
+      s === 'DXY' ||
+      s === 'DX-Y.NYB' ||
+      s.endsWith('=X') ||
+      /^(USDINR|EURINR|GBPINR|JPYINR|EURUSD|GBPUSD|USDJPY|USDCHF|USDCAD|AUDUSD)$/.test(s),
   },
   {
     id: 'india-eq',
@@ -102,21 +173,32 @@ const CORRELATION_CLUSTERS: ClusterDef[] = [
     match: (s) =>
       s.endsWith('.NS') ||
       s.endsWith('.BO') ||
-      s === '^NSEI' ||
-      s === '^NSEBANK' ||
-      ['RELIANCE', 'TCS', 'INFY', 'HDFCBANK', 'ICICIBANK', 'SBIN', 'LT', 'BHARTIARTL'].includes(
-        s
-      ),
+      INDIA_EQ_EXACT.has(s) ||
+      INDIA_EQ_EXACT.has(normalizeClusterBase(s)),
   },
   {
-    id: 'metals',
-    label: 'Precious Metals',
-    match: (s) => ['GC=F', 'SI=F', 'XAUUSDT', 'XAGUSDT', 'GLD', 'SLV'].includes(s),
+    id: 'us-megacap',
+    label: 'US Tech & Indices',
+    match: (s) => US_MEGACAP_EXACT.has(s),
   },
   {
-    id: 'energy',
-    label: 'Crude & Energy',
-    match: (s) => ['CL=F', 'BZ=F', 'CLUSDT', 'NG=F', 'USO'].includes(s),
+    id: 'crypto-beta',
+    label: 'Crypto High-Beta Basket',
+    match: (s) => {
+      if (
+        METALS_EXACT.has(s) ||
+        ENERGY_EXACT.has(s) ||
+        /^(XAU|XAG|XAUT|PAXG|CL|BZ|NG)(USDT|USDC|[-/]?USD)?$/.test(s) ||
+        s.endsWith('=X') ||
+        s === 'DX-Y.NYB'
+      ) {
+        return false;
+      }
+      return (
+        /USDT$|USDC$|[-/]USD$/.test(s) ||
+        CRYPTO_BASES.has(normalizeClusterBase(s))
+      );
+    },
   },
 ];
 
@@ -150,6 +232,7 @@ export function analyzePortfolioCorrelation(params: {
   if (!cleanTicket || ticketNotionalUsd <= 0) return null;
 
   const targetCluster = findCluster(cleanTicket);
+  const ticketBase = normalizeClusterBase(cleanTicket);
   const existingExposures: { symbol: string; side: 'LONG' | 'SHORT'; notionalUsd: number }[] = [
     ...openTrades,
     ...holdings.map((h) => ({
@@ -169,7 +252,7 @@ export function analyzePortfolioCorrelation(params: {
     const cleanPos = pos.symbol.trim().toUpperCase();
     const sameSym =
       cleanPos === cleanTicket ||
-      cleanPos.replace(/USDT$/, '') === cleanTicket.replace(/USDT$/, '');
+      (ticketBase.length > 0 && normalizeClusterBase(cleanPos) === ticketBase);
     const sameCluster = targetCluster ? targetCluster.match(cleanPos) : false;
 
     if (!sameSym && !sameCluster) continue;
@@ -347,51 +430,222 @@ export function computeSimJournalStats(
   };
 }
 
-const SOUND_MUTE_KEY = 'trackerdesk-sound-muted-v1';
+export interface DailyPnlRow {
+  dateKey: string;
+  label: string;
+  closedCount: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+  realizedPnlUsd: number;
+  feesUsd: number;
+  symbols: string[];
+  dayReturnPct: number;
+  isToday: boolean;
+}
 
-export function isGlobalSoundMuted(): boolean {
+export interface DailyPnlSummary {
+  todayKey: string;
+  todayRealizedUsd: number;
+  todayOpenNetUsd: number;
+  todayOpenGrossUsd: number;
+  todayOpenFeesUsd: number;
+  todayNetPnlUsd: number;
+  todayReturnPct: number;
+  todayClosedCount: number;
+  todayOpenCount: number;
+  todayWins: number;
+  todayLosses: number;
+  todayFeesUsd: number;
+  bestDayUsd: number;
+  worstDayUsd: number;
+  greenDays: number;
+  redDays: number;
+  winStreakDays: number;
+  dailyRows: DailyPnlRow[];
+}
+
+export function toCalendarDateKey(ms: number, timeZone = 'Asia/Kolkata'): string {
   try {
-    return typeof localStorage !== 'undefined' && localStorage.getItem(SOUND_MUTE_KEY) === '1';
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(ms));
   } catch {
-    return false;
+    const d = new Date(ms);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
   }
 }
 
-export function setGlobalSoundMuted(muted: boolean): void {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(SOUND_MUTE_KEY, muted ? '1' : '0');
+function formatDateKeyLabel(dateKey: string, todayKey: string): string {
+  const parts = dateKey.split('-');
+  if (parts.length !== 3) return dateKey;
+  const [y, m, d] = parts.map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  const formatted = new Intl.DateTimeFormat('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: dateKey.slice(0, 4) === todayKey.slice(0, 4) ? undefined : '2-digit',
+    timeZone: 'UTC',
+  }).format(dt);
+  return dateKey === todayKey ? `Today · ${formatted}` : formatted;
+}
+
+export function computeDailyPnlSummary(params: {
+  trades: SimTradeItem[];
+  getOpenMarkPrice?: (trade: SimTradeItem) => number;
+  startingCapitalUsd: number;
+  usdInr?: number;
+  feeRatePct?: number;
+  nowMs?: number;
+  timeZone?: string;
+}): DailyPnlSummary {
+  const {
+    trades,
+    getOpenMarkPrice,
+    startingCapitalUsd,
+    usdInr = 84.5,
+    feeRatePct = DEFAULT_TAKER_FEE_PCT,
+    nowMs = Date.now(),
+    timeZone = 'Asia/Kolkata',
+  } = params;
+
+  const todayKey = toCalendarDateKey(nowMs, timeZone);
+  const openTrades = trades.filter((t) => t.status === 'OPEN');
+  const closedTrades = trades.filter((t) => t.status === 'CLOSED');
+
+  const buckets = new Map<
+    string,
+    {
+      closedCount: number;
+      wins: number;
+      losses: number;
+      realizedPnlUsd: number;
+      feesUsd: number;
+      symbols: Set<string>;
     }
-  } catch {
-    // ignore storage limits
-  }
-}
+  >();
 
-export function playPriceAlertChime(force = false) {
-  if (!force && isGlobalSoundMuted()) return;
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    [880, 1174.66].forEach((freq, i) => {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.type = 'triangle';
-      o.frequency.setValueAtTime(freq, now + i * 0.14);
-      g.gain.setValueAtTime(0.001, now + i * 0.14);
-      g.gain.exponentialRampToValueAtTime(0.09, now + i * 0.14 + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.14 + 0.22);
-      o.connect(g);
-      g.connect(ctx.destination);
-      o.start(now + i * 0.14);
-      o.stop(now + i * 0.14 + 0.24);
+  let priorRealizedBeforeToday = 0;
+
+  for (const t of closedTrades) {
+    const closeMs = t.updatedAtMs || t.createdAtMs || nowMs;
+    const key = toCalendarDateKey(closeMs, timeZone);
+    if (key < todayKey) {
+      priorRealizedBeforeToday += t.realizedPnlUsd;
+    }
+    let entry = buckets.get(key);
+    if (!entry) {
+      entry = {
+        closedCount: 0,
+        wins: 0,
+        losses: 0,
+        realizedPnlUsd: 0,
+        feesUsd: 0,
+        symbols: new Set<string>(),
+      };
+      buckets.set(key, entry);
+    }
+    entry.closedCount += 1;
+    if (t.realizedPnlUsd > 0) entry.wins += 1;
+    else if (t.realizedPnlUsd < 0) entry.losses += 1;
+    entry.realizedPnlUsd += t.realizedPnlUsd;
+    entry.feesUsd += t.feePaidUsd ?? 0;
+    entry.symbols.add(t.symbol);
+  }
+
+  let todayOpenNetUsd = 0;
+  let todayOpenGrossUsd = 0;
+  let todayOpenFeesUsd = 0;
+  for (const t of openTrades) {
+    const mark = getOpenMarkPrice ? getOpenMarkPrice(t) : t.entryPrice;
+    const mtm = computeSimTradeMtm(t, mark, usdInr, feeRatePct);
+    todayOpenNetUsd += mtm.pnlUsd;
+    todayOpenGrossUsd += mtm.grossPnlUsd;
+    todayOpenFeesUsd += mtm.feesUsd;
+  }
+
+  const sortedKeysAsc = Array.from(buckets.keys()).sort((a, b) => a.localeCompare(b));
+  let cumulativeEq = startingCapitalUsd > 0 ? startingCapitalUsd : 100000;
+  const rowsAsc: DailyPnlRow[] = [];
+
+  for (const key of sortedKeysAsc) {
+    const b = buckets.get(key)!;
+    const baseCap = Math.max(1, cumulativeEq);
+    const dayReturnPct = (b.realizedPnlUsd / baseCap) * 100;
+    cumulativeEq = Math.max(0, cumulativeEq + b.realizedPnlUsd);
+    rowsAsc.push({
+      dateKey: key,
+      label: formatDateKeyLabel(key, todayKey),
+      closedCount: b.closedCount,
+      wins: b.wins,
+      losses: b.losses,
+      winRatePct: b.closedCount > 0 ? (b.wins / b.closedCount) * 100 : 0,
+      realizedPnlUsd: b.realizedPnlUsd,
+      feesUsd: b.feesUsd,
+      symbols: Array.from(b.symbols),
+      dayReturnPct,
+      isToday: key === todayKey,
     });
-    setTimeout(() => ctx.close().catch(() => undefined), 700);
-  } catch {
-    // ignore audio restrictions
   }
+
+  const todayBucket = buckets.get(todayKey);
+  const todayRealizedUsd = todayBucket?.realizedPnlUsd ?? 0;
+  const todayClosedFeesUsd = todayBucket?.feesUsd ?? 0;
+  const todayNetPnlUsd = todayRealizedUsd + todayOpenNetUsd;
+  const todayFeesUsd = todayClosedFeesUsd + todayOpenFeesUsd;
+  const todayCapitalBase = Math.max(
+    1,
+    (startingCapitalUsd > 0 ? startingCapitalUsd : 100000) + priorRealizedBeforeToday
+  );
+  const todayReturnPct = (todayNetPnlUsd / todayCapitalBase) * 100;
+
+  let bestDayUsd = 0;
+  let worstDayUsd = 0;
+  let greenDays = 0;
+  let redDays = 0;
+  for (const r of rowsAsc) {
+    if (r.realizedPnlUsd > bestDayUsd) bestDayUsd = r.realizedPnlUsd;
+    if (r.realizedPnlUsd < worstDayUsd) worstDayUsd = r.realizedPnlUsd;
+    if (r.realizedPnlUsd > 0) greenDays += 1;
+    else if (r.realizedPnlUsd < 0) redDays += 1;
+  }
+
+  let winStreakDays = 0;
+  for (let i = rowsAsc.length - 1; i >= 0; i--) {
+    if (rowsAsc[i].realizedPnlUsd > 0) winStreakDays += 1;
+    else break;
+  }
+
+  return {
+    todayKey,
+    todayRealizedUsd,
+    todayOpenNetUsd,
+    todayOpenGrossUsd,
+    todayOpenFeesUsd,
+    todayNetPnlUsd,
+    todayReturnPct,
+    todayClosedCount: todayBucket?.closedCount ?? 0,
+    todayOpenCount: openTrades.length,
+    todayWins: todayBucket?.wins ?? 0,
+    todayLosses: todayBucket?.losses ?? 0,
+    todayFeesUsd,
+    bestDayUsd,
+    worstDayUsd,
+    greenDays,
+    redDays,
+    winStreakDays,
+    dailyRows: rowsAsc.reverse(),
+  };
 }
 
+export {
+  isGlobalSoundMuted,
+  setGlobalSoundMuted,
+  playPriceAlertChime,
+} from './sound';

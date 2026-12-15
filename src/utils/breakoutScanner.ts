@@ -15,6 +15,7 @@ import {
 } from '../types';
 import { loadKlines } from '../services/marketApi';
 import { computePositionMetrics, getDefaultBrokerById } from './brokerConfig';
+import { atrArr } from './indicators';
 
 export const SCAN_TIMEFRAMES: BreakoutTimeframe[] = ['5m', '15m', '1h', '4h', '1d'];
 
@@ -46,21 +47,9 @@ export function fmtSetupPrice(val: number): string {
 function computeAtr14(candles: Candle[]): number {
   const n = candles.length;
   if (n < 3) return 0;
-  const start = Math.max(1, n - 20);
-  let sum = 0;
-  let cnt = 0;
-  for (let i = start; i < n; i++) {
-    const tr = Math.max(
-      candles[i].h - candles[i].l,
-      Math.abs(candles[i].h - candles[i - 1].c),
-      Math.abs(candles[i].l - candles[i - 1].c)
-    );
-    if (Number.isFinite(tr) && tr > 0) {
-      sum += tr;
-      cnt++;
-    }
-  }
-  return cnt > 0 ? sum / cnt : Math.max(0, candles[n - 1].h - candles[n - 1].l);
+  const arr = atrArr(candles, 14);
+  const val = arr[n - 1];
+  return Number.isFinite(val) && val > 0 ? val : Math.max(0, candles[n - 1].h - candles[n - 1].l);
 }
 
 function trueRangeAt(candles: Candle[], i: number): number {
@@ -72,7 +61,8 @@ function trueRangeAt(candles: Candle[], i: number): number {
 
 export function computeVolatilityAlert(
   candles: Candle[],
-  setup?: BreakoutSetup | null
+  setup?: BreakoutSetup | null,
+  precomputedAtr14?: number
 ): VolatilityAlertInfo {
   const n = candles.length;
   const fallbackAtr = setup?.atr14 ?? 0;
@@ -96,7 +86,10 @@ export function computeVolatilityAlert(
     };
   }
 
-  const atr14 = computeAtr14(candles);
+  const atr14 =
+    precomputedAtr14 != null && Number.isFinite(precomputedAtr14) && precomputedAtr14 > 0
+      ? precomputedAtr14
+      : computeAtr14(candles);
   const atrPct = refPrice > 0 ? Number(((atr14 / refPrice) * 100).toFixed(2)) : 0;
 
   // Short-term (5-bar) vs baseline (20-bar) ATR expansion
@@ -350,7 +343,7 @@ export function buildBreakoutSetupFromCandles(
   if (!Number.isFinite(price) || price <= 0) return [];
 
   const atr14 = computeAtr14(candles);
-  const volInfo = computeVolatilityAlert(candles, null);
+  const volInfo = computeVolatilityAlert(candles, null, atr14);
   const { resistances, supports } = detectHorizontalLevels(candles, atr14);
   const volStats = computeVolumeStats(candles, tf);
   const broker = opts.broker || getDefaultBrokerById('dana');

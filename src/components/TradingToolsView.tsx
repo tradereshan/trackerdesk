@@ -1,54 +1,57 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, Calculator, Coins, Compass, FlaskConical, LineChart, Receipt, Scale, Settings2, TrendingUp } from 'lucide-react';
+import { Activity, Calculator, Coins, Compass, FlaskConical, LineChart, Play, Receipt, Scale, Settings2, TrendingUp } from 'lucide-react';
 import { Candle, FastInfoRow, PageSheetTable, SimPrefillTarget, SymbolSource } from '../types';
 import { MACRO_GROUP_LABEL, MACRO_NAME } from '../services/symbols';
 import { getUsdInrRate } from '../services/liveQuote';
 import { usePublishPageSheet } from '../hooks/usePublishPageSheet';
-import { readStorageString, writeStorageString } from '../utils/format';
+import { usePersistedString } from '../hooks/usePersistedState';
+import { LastBacktestSnapshot } from '../utils/backtestEngine';
+import { DisplayCurrency, fmtMoney } from '../utils/format';
 import { BrokerConfigurationSection } from './BrokerConfigurationSection';
 import { BrokerMarginCalculator } from './BrokerMarginCalculator';
 import { StrategyBacktester } from './StrategyBacktester';
 import { TaxBrokerageEstimatorPanel } from './TaxBrokerageEstimatorPanel';
 import { MonteCarloPanel } from './MonteCarloPanel';
 
+export type ToolTab = 'position' | 'monteCarlo' | 'taxFee' | 'margin' | 'brokers' | 'backtest' | 'compound' | 'fxMatrix' | 'pivots';
+
 interface TradingToolsViewProps {
   snapshotRows: FastInfoRow[];
   activeSym: string;
   activeSrc?: 'bn' | 'yf' | 'nse';
   activeMarket?: 'spot' | 'fut';
+  activeTf?: string;
   activeCandles: Candle[];
+  requestedTab?: ToolTab | null;
+  pendingMonteCarlo?: LastBacktestSnapshot | null;
   theme: 'slate' | 'paper';
   onSelectSymbol?: (sym: string, src: SymbolSource, explicitMkt?: 'spot' | 'fut') => void;
   onSimulateSymbol?: (prefill: SimPrefillTarget) => void;
+  onConsumeRequestedTab?: () => void;
   onToast?: (msg: string) => void;
 }
-
-type ToolTab = 'position' | 'monteCarlo' | 'taxFee' | 'margin' | 'brokers' | 'backtest' | 'compound' | 'fxMatrix' | 'pivots';
 const TOOLS_TAB_KEY = 'trackerdesk-tools-tab-v1';
 
-function fmtCur(v: number, cur: 'INR' | 'USD'): string {
-  const prefix = cur === 'INR' ? '₹' : '$';
-  if (!Number.isFinite(v)) return `${prefix}0.00`;
-  return `${prefix}${v.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
+const fmtCur = (v: number, cur: DisplayCurrency): string => fmtMoney(v, cur);
 
 export const TradingToolsView: React.FC<TradingToolsViewProps> = ({
   snapshotRows,
   activeSym,
   activeSrc,
   activeMarket,
+  activeTf,
   activeCandles,
+  requestedTab,
+  pendingMonteCarlo,
   theme,
   onSelectSymbol,
   onSimulateSymbol,
+  onConsumeRequestedTab,
   onToast,
 }) => {
-  const [tab, setTab] = useState<ToolTab>(() => {
-    const sv = readStorageString(TOOLS_TAB_KEY, 'position');
-    return sv === 'position' ||
+  const [rawTab, setRawTab] = usePersistedString(TOOLS_TAB_KEY, 'position', {
+    validate: (sv) =>
+      sv === 'position' ||
       sv === 'monteCarlo' ||
       sv === 'taxFee' ||
       sv === 'margin' ||
@@ -57,13 +60,25 @@ export const TradingToolsView: React.FC<TradingToolsViewProps> = ({
       sv === 'compound' ||
       sv === 'fxMatrix' ||
       sv === 'pivots'
-      ? sv
-      : 'position';
+        ? sv
+        : 'position',
   });
+  const tab = rawTab as ToolTab;
+  const setTab = (next: ToolTab) => setRawTab(next);
+  const [mcSnapshot, setMcSnapshot] = useState<LastBacktestSnapshot | null>(pendingMonteCarlo || null);
 
   useEffect(() => {
-    writeStorageString(TOOLS_TAB_KEY, tab);
-  }, [tab]);
+    if (requestedTab) {
+      setRawTab(requestedTab);
+      onConsumeRequestedTab?.();
+    }
+  }, [requestedTab, onConsumeRequestedTab, setRawTab]);
+
+  useEffect(() => {
+    if (pendingMonteCarlo) {
+      setMcSnapshot(pendingMonteCarlo);
+    }
+  }, [pendingMonteCarlo]);
 
   // --- 1. Position Sizing & Kelly State ---
   const [cap, setCap] = useState('100000');
@@ -90,7 +105,7 @@ export const TradingToolsView: React.FC<TradingToolsViewProps> = ({
     }
     const maxRiskMoney = (c * rp) / 100;
     const riskPerUnit = Math.abs(e - s);
-    const side = e > s ? 'LONG' : 'SHORT';
+    const side: 'LONG' | 'SHORT' = e > s ? 'LONG' : 'SHORT';
     const units = maxRiskMoney / (riskPerUnit + e * fee * 2);
     const notional = units * e;
     const marginReq = notional / l;
@@ -443,13 +458,13 @@ export const TradingToolsView: React.FC<TradingToolsViewProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                     tab === item.id
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
                   <span>{item.label}</span>
                 </button>
               );
@@ -462,9 +477,53 @@ export const TradingToolsView: React.FC<TradingToolsViewProps> = ({
       {tab === 'position' && (
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           <div className="td-card p-4 lg:col-span-5 space-y-3 text-xs">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Trade Parameters
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Trade Parameters
+              </h2>
+              <div className="flex items-center gap-1.5">
+                {activeCandles.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const last = activeCandles[activeCandles.length - 1].c;
+                      const recentSlice = activeCandles.slice(-14);
+                      const avgRange =
+                        recentSlice.reduce((s, c) => s + Math.max(0, c.h - c.l), 0) /
+                        Math.max(1, recentSlice.length);
+                      const slDist = Math.max(last * 0.012, avgRange * 1.5);
+                      setEntry(String(Number(last.toPrecision(6))));
+                      setStop(String(Number(Math.max(1e-8, last - slDist).toPrecision(6))));
+                      setTarget(String(Number((last + slDist * 2.2).toPrecision(6))));
+                      onToast?.(`Loaded ${activeSym} price (${last.toPrecision(6)}) with 1.5× ATR stop & 2.2R target.`);
+                    }}
+                    className="px-2 py-1 rounded-md border border-blue-500/40 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 cursor-pointer whitespace-nowrap"
+                  >
+                    Import {activeSym} Live
+                  </button>
+                )}
+                {onSimulateSymbol && posCalc && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSimulateSymbol({
+                        sym: activeSym,
+                        src: activeSrc || 'bn',
+                        side: posCalc.side,
+                        entryPrice: Number(entry),
+                        stopLoss: Number(stop),
+                        takeProfit: Number(target) > 0 ? Number(target) : undefined,
+                        mode: 'replace',
+                      })
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                  >
+                    <Play className="w-3 h-3" />
+                    <span>Simulate</span>
+                  </button>
+                )}
+              </div>
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] text-slate-500 mb-1">Account Capital</label>
@@ -1079,7 +1138,9 @@ export const TradingToolsView: React.FC<TradingToolsViewProps> = ({
       )}
 
       {/* TAB: MONTE CARLO RISK & DRAWDOWN SIMULATOR */}
-      {tab === 'monteCarlo' && <MonteCarloPanel onToast={onToast} />}
+      {tab === 'monteCarlo' && (
+        <MonteCarloPanel initialBacktest={mcSnapshot} onToast={onToast} />
+      )}
 
       {/* TAB 6: STRATEGY & GRID BACKTESTER */}
       {tab === 'backtest' && (
@@ -1087,9 +1148,14 @@ export const TradingToolsView: React.FC<TradingToolsViewProps> = ({
           activeSym={activeSym}
           activeSrc={activeSrc}
           activeMarket={activeMarket}
+          activeTf={activeTf}
           theme={theme}
           onSelectSymbol={onSelectSymbol}
           onSimulateSymbol={onSimulateSymbol}
+          onOpenMonteCarlo={(snap) => {
+            setMcSnapshot(snap);
+            setTab('monteCarlo');
+          }}
           onToast={onToast}
         />
       )}

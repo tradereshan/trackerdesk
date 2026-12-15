@@ -1,7 +1,8 @@
-import { Candle, OrderBookGrouped, SimTradeItem, SymbolSource } from '../types';
+import { Candle, OrderBookGrouped, PortfolioHoldingItem, SimTradeItem, SymbolSource } from '../types';
 import { fp } from './format';
 
 export const MAX_SIM_LEVERAGE = 1000;
+export const DEFAULT_TAKER_FEE_PCT = 0.04;
 export const QUICK_TRADE_LEV_OPTIONS = [10, 20, 50, 75, 100, 125, 150, 200, 250, 500, 1000] as const;
 export const QUICK_TRADE_LOT_MULTS = [0.5, 1, 2, 3, 5, 10, 20, 50] as const;
 
@@ -157,25 +158,252 @@ export function formatSignedUsd(usd: number): string {
 export function computeSimTradeMtm(
   trade: SimTradeItem,
   markPrice: number,
-  usdInr: number
-): { pnlUsd: number; roePct: number; priceDiff: number } {
+  usdInr: number,
+  feeRatePct = DEFAULT_TAKER_FEE_PCT
+): {
+  pnlUsd: number;
+  grossPnlUsd: number;
+  feesUsd: number;
+  estExitFeeUsd: number;
+  roePct: number;
+  priceDiff: number;
+} {
   const safeMark = Number.isFinite(markPrice) && markPrice > 0 ? markPrice : trade.entryPrice;
   const priceDiff =
     trade.side === 'LONG' ? safeMark - trade.entryPrice : trade.entryPrice - safeMark;
   const div = trade.currency === 'INR' ? (usdInr > 0 ? usdInr : 84.5) : 1;
-  const pnlUsd = (priceDiff * trade.qty) / div;
+  const grossPnlUsd = (priceDiff * trade.qty) / div;
+  const safeFeeRate = Math.max(0, Number.isFinite(feeRatePct) ? feeRatePct : DEFAULT_TAKER_FEE_PCT) / 100;
+  const entryNotionalUsd = (trade.entryPrice * trade.qty) / div;
+  const markNotionalUsd = (safeMark * trade.qty) / div;
+  const entryFeeUsd =
+    trade.feePaidUsd != null && Number.isFinite(trade.feePaidUsd) && trade.feePaidUsd > 0
+      ? trade.feePaidUsd
+      : entryNotionalUsd * safeFeeRate;
+  const estExitFeeUsd = markNotionalUsd * safeFeeRate;
+  const feesUsd = entryFeeUsd + estExitFeeUsd;
+  const pnlUsd = grossPnlUsd - feesUsd;
   const roePct = trade.marginUsedUsd > 0 ? (pnlUsd / trade.marginUsedUsd) * 100 : 0;
-  return { pnlUsd, roePct, priceDiff };
+  return { pnlUsd, grossPnlUsd, feesUsd, estExitFeeUsd, roePct, priceDiff };
 }
 
 export function formatQuickTradeLineTitle(
   trade: SimTradeItem,
   markPrice: number,
   usdInr: number,
-  showPnl: boolean
+  showPnl: boolean,
+  feeRatePct = DEFAULT_TAKER_FEE_PCT
 ): string {
   const base = `${trade.side} ${trade.leverage}×`;
   if (!showPnl || !Number.isFinite(markPrice) || markPrice <= 0) return base;
-  const { pnlUsd, roePct } = computeSimTradeMtm(trade, markPrice, usdInr);
+  const { pnlUsd, roePct } = computeSimTradeMtm(trade, markPrice, usdInr, feeRatePct);
   return `${base} ${formatSignedUsd(pnlUsd)} (${roePct >= 0 ? '+' : ''}${roePct.toFixed(1)}%)`;
 }
+
+export interface NetSymbolPositionSummary {
+  kind: 'TRADE' | 'SPOT';
+  count: number;
+  netSide: 'LONG' | 'SHORT' | 'FLAT';
+  netQty: number;
+  longQty: number;
+  shortQty: number;
+  avgEntry: number | null;
+  pnlUsd: number;
+  feesUsd: number;
+  roePct: number;
+  marginUsd: number;
+  avgLeverage: number;
+}
+
+export interface NetPositionLineParts {
+  sideTag: string;
+  qtyText: string;
+  returnText: string;
+  compactReturnText: string;
+  isProfit: boolean;
+  netSide: 'LONG' | 'SHORT' | 'FLAT';
+  count: number;
+}
+
+/**
+ * Aggregates all open positions (or multiple spot holdings if no open sim trades)
+ * on the same symbol into net side, net quantity, net breakeven/avg entry, and fee-adjusted net return.
+ */
+export function computeNetSymbolPosition(
+  openTrades: SimTradeItem[],
+  matchingHoldings: PortfolioHoldingItem[],
+  markPrice: number,
+  usdInr = 84.5,
+  feeRatePct = DEFAULT_TAKER_FEE_PCT
+): NetSymbolPositionSummary | null {
+  const safeUsdInr = usdInr > 0 ? usdInr : 84.5;
+
+  if (openTrades.length > 0) {
+    let longQty = 0;
+    let shortQty = 0;
+    let totalMarginUsd = 0;
+    let totalPnlUsd = 0;
+    let totalFeesUsd = 0;
+    let levWeightedSum = 0;
+    let longCostDiv = 0;
+    let shortCostDiv = 0;
+    let longQtyDiv = 0;
+    let shortQtyDiv = 0;
+
+    for (const t of openTrades) {
+      const mtm = computeSimTradeMtm(t, markPrice, safeUsdInr, feeRatePct);
+      totalPnlUsd += mtm.pnlUsd;
+      totalFeesUsd += mtm.feesUsd;
+      totalMarginUsd += t.marginUsedUsd;
+      levWeightedSum += t.marginUsedUsd * t.leverage;
+      const div = t.currency === 'INR' ? safeUsdInr : 1;
+      if (t.side === 'LONG') {
+        longQty += t.qty;
+        longCostDiv += (t.entryPrice * t.qty) / div;
+        longQtyDiv += t.qty / div;
+      } else {
+        shortQty += t.qty;
+        shortCostDiv += (t.entryPrice * t.qty) / div;
+        shortQtyDiv += t.qty / div;
+      }
+    }
+
+    const signedNetQty = longQty - shortQty;
+    const isFlat = Math.abs(signedNetQty) <= 1e-8;
+    const netSide: 'LONG' | 'SHORT' | 'FLAT' = isFlat
+      ? 'FLAT'
+      : signedNetQty > 0
+        ? 'LONG'
+        : 'SHORT';
+    const netQty = isFlat ? 0 : Math.abs(signedNetQty);
+
+    let avgEntry: number | null = null;
+    const netSignedDiv = longQtyDiv - shortQtyDiv;
+    if (!isFlat && Math.abs(netSignedDiv) > 1e-9) {
+      const candidate = (longCostDiv - shortCostDiv) / netSignedDiv;
+      if (Number.isFinite(candidate) && candidate > 0) {
+        avgEntry = candidate;
+      }
+    }
+
+    const cleanPnl = Math.abs(totalPnlUsd) < 0.005 ? 0 : totalPnlUsd;
+    const roePct = totalMarginUsd > 0 ? (cleanPnl / totalMarginUsd) * 100 : 0;
+    const avgLeverage =
+      totalMarginUsd > 0 ? levWeightedSum / totalMarginUsd : openTrades[0].leverage;
+
+    return {
+      kind: 'TRADE',
+      count: openTrades.length,
+      netSide,
+      netQty,
+      longQty,
+      shortQty,
+      avgEntry,
+      pnlUsd: cleanPnl,
+      feesUsd: totalFeesUsd,
+      roePct,
+      marginUsd: totalMarginUsd,
+      avgLeverage,
+    };
+  }
+
+  const validHoldings = matchingHoldings.filter((h) => h.qty > 0 && h.avgCost > 0);
+  if (validHoldings.length > 0) {
+    let totalQty = 0;
+    let totalCostUsd = 0;
+    let totalPnlUsd = 0;
+    let weightedEntrySum = 0;
+
+    for (const h of validHoldings) {
+      const div = h.currency === 'INR' ? safeUsdInr : 1;
+      const safeMark = Number.isFinite(markPrice) && markPrice > 0 ? markPrice : h.avgCost;
+      const costUsd = (h.avgCost * h.qty) / div;
+      const pnlUsd = ((safeMark - h.avgCost) * h.qty) / div;
+      totalQty += h.qty;
+      totalCostUsd += costUsd;
+      totalPnlUsd += pnlUsd;
+      weightedEntrySum += h.avgCost * h.qty;
+    }
+
+    const cleanPnl = Math.abs(totalPnlUsd) < 0.005 ? 0 : totalPnlUsd;
+    const roePct = totalCostUsd > 0 ? (cleanPnl / totalCostUsd) * 100 : 0;
+    const avgEntry = totalQty > 0 ? weightedEntrySum / totalQty : null;
+
+    return {
+      kind: 'SPOT',
+      count: validHoldings.length,
+      netSide: 'LONG',
+      netQty: totalQty,
+      longQty: totalQty,
+      shortQty: 0,
+      avgEntry,
+      pnlUsd: cleanPnl,
+      feesUsd: 0,
+      roePct,
+      marginUsd: totalCostUsd,
+      avgLeverage: 1,
+    };
+  }
+
+  return null;
+}
+
+export function formatNetPositionLineParts(
+  summary: NetSymbolPositionSummary,
+  showPnl: boolean
+): NetPositionLineParts {
+  const isMulti = summary.count >= 2;
+  const sideLabel =
+    summary.kind === 'SPOT'
+      ? isMulti
+        ? `NET ${summary.count} SPOT`
+        : 'SPOT'
+      : summary.netSide === 'FLAT'
+        ? isMulti
+          ? `NET ${summary.count} HEDGED`
+          : 'HEDGED'
+        : isMulti
+          ? `NET ${summary.count} ${summary.netSide}`
+          : summary.netSide;
+
+  const qtyText =
+    summary.netSide === 'FLAT'
+      ? `${formatLotQty(summary.longQty)}/${formatLotQty(summary.shortQty)}`
+      : formatLotQty(summary.netQty);
+
+  const roeSign = summary.roePct > 0 ? '+' : '';
+  const returnText = showPnl
+    ? `${formatSignedUsd(summary.pnlUsd)} (${roeSign}${summary.roePct.toFixed(1)}%)`
+    : 'PnL hidden';
+  const compactReturnText = showPnl ? formatSignedUsd(summary.pnlUsd) : '—';
+
+  return {
+    sideTag: sideLabel,
+    qtyText,
+    returnText,
+    compactReturnText,
+    isProfit: summary.pnlUsd >= 0,
+    netSide: summary.netSide,
+    count: summary.count,
+  };
+}
+
+export function matchesChartSymbol(
+  itemSym: string,
+  itemSrc: string | undefined,
+  chartSym: string,
+  chartSrc: SymbolSource
+): boolean {
+  const a = String(itemSym || '').trim().toUpperCase();
+  const b = String(chartSym || '').trim().toUpperCase();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const aBase = a.replace(/\.(NS|BO)$/i, '');
+  const bBase = b.replace(/\.(NS|BO)$/i, '');
+  return (
+    aBase === bBase &&
+    (chartSrc === 'nse' || itemSrc === 'nse' || /\.(NS|BO)$/i.test(a) || /\.(NS|BO)$/i.test(b))
+  );
+}
+
+

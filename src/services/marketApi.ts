@@ -1,6 +1,8 @@
 import { Candle, FastInfoRow, MacroSignal, NseRangeConfig } from '../types';
 import { ASSETS, MACRO_GROUP_LABEL, MACRO_NAME, YF_TF } from './symbols';
 import { istStamp, localISODate, parseCSV, parseLiteralList, readStorageJson, writeStorageJson } from '../utils/format';
+import { MAX_ALERT_AGE_MS, getMacroSignalAlarmKey, isPreferredAlertSymbol, normalizeAlarmSymbol } from '../utils/alertDedupe';
+import { evaluateIndiaPerspective } from '../utils/indiaMacroLens';
 
 export const MK = {
   spot: {
@@ -741,13 +743,16 @@ function macroTime(v: string | undefined): number {
 }
 
 export function macroThreshold(r: FastInfoRow): number {
-  const g = String(r.group || '').toLowerCase(),
-    sym = String(r.symbol || '').toUpperCase();
+  const g = String(r.group || '').toLowerCase();
+  const sym = String(r.symbol || '').toUpperCase();
   if (/VIX/.test(sym)) return 15;
+  if (/USDINR|EURINR|GBPINR|JPYINR/.test(sym)) return 0.45;
   if (g === 'crypto') return 5;
   if (g === 'forex_major' || g === 'forex_emerging') return 0.75;
-  if (g === 'commodities') return 2.5;
-  if (g === 'global_indices' || g === 'indian_indices') return 2;
+  if (g === 'commodities') {
+    return /GC=F|SI=F|XAU|XAG|PAXG/.test(sym) ? 2.0 : 2.5;
+  }
+  if (g === 'global_indices' || g === 'indian_indices') return 1.5;
   if (g === 'nifty50_stocks') return 5;
   if (g === 'bonds') return 1.5;
   return 3;
@@ -766,7 +771,8 @@ export function computeMacroAlerts(snapshotRows: FastInfoRow[], snapshotAt: numb
     const chg = r.change_pct === '' || r.change_pct == null ? NaN : Number(r.change_pct);
     const valid = r.status === 'ok' && Number.isFinite(price);
     const threshold = macroThreshold(r);
-    const fresh = rowAge >= -5 * 60e3 && rowAge <= 72 * 60 * 60e3;
+    const fresh = rowAge >= -5 * 60e3 && rowAge <= MAX_ALERT_AGE_MS;
+    const alert = !stale && valid && fresh && Number.isFinite(chg) && Math.abs(chg) >= threshold;
     return {
       ...r,
       name: macroName(r),
@@ -777,24 +783,71 @@ export function computeMacroAlerts(snapshotRows: FastInfoRow[], snapshotAt: numb
       threshold,
       fresh,
       valid,
-      alert: !stale && valid && fresh && Number.isFinite(chg) && Math.abs(chg) >= threshold,
+      alert,
     };
   });
 
   const signals: MacroSignal[] = [];
-  const add = (kind: MacroSignal['kind'], title: string, detail: string) => {
-    if (!stale) signals.push({ kind, title, detail });
+  if (stale) {
+    return { signals, snapshotState: { receivedAt, age, stale } };
+  }
+
+  const signalIdxByKey = new Map<string, number>();
+  const add = (kind: MacroSignal['kind'], title: string, detail: string, atMs?: number) => {
+    const nextSig: MacroSignal = {
+      kind,
+      title,
+      detail,
+      atMs: atMs && Number.isFinite(atMs) ? atMs : receivedAt || now,
+    };
+    const key = getMacroSignalAlarmKey(nextSig);
+    const existingIdx = signalIdxByKey.get(key);
+    if (existingIdx != null) {
+      signals[existingIdx] = nextSig;
+    } else {
+      signalIdxByKey.set(key, signals.length);
+      signals.push(nextSig);
+    }
   };
 
-  rows
-    .filter((r) => r.alert)
-    .forEach((r) =>
-      add(
-        (r.change || 0) > 0 ? 'opportunity' : 'warning',
-        `${(r.change || 0) > 0 ? 'BREAKOUT' : 'BREAKDOWN'} · ${r.symbol}`,
-        `${macroPct(r.change)} · ${r.name} · ${Number.isFinite(r.time) ? istStamp(r.time) : 'time unavailable'}`
-      )
-    );
+  // Deduplicate alert-triggering snapshot rows per canonical symbol and keep only preferred India/Global/Crypto/Gold/FX universe
+  const bestAlertBySym = new Map<string, { row: (typeof rows)[number]; normSym: string }>();
+  for (const r of rows) {
+    if (!r.alert || !isPreferredAlertSymbol(r.symbol)) continue;
+    const normSym = normalizeAlarmSymbol(r.symbol) || r.symbol.toUpperCase();
+    const prev = bestAlertBySym.get(normSym);
+    if (!prev || Math.abs(r.change || 0) > Math.abs(prev.row.change || 0)) {
+      bestAlertBySym.set(normSym, { row: r, normSym });
+    }
+  }
+
+  bestAlertBySym.forEach(({ row: r, normSym }) => {
+    const chg = r.change || 0;
+    const persp = evaluateIndiaPerspective(r.symbol, chg, true);
+    const stamp = Number.isFinite(r.time) ? istStamp(r.time) : 'time unavailable';
+    const sigTime = Number.isFinite(r.time) ? r.time : receivedAt || now;
+
+    let kind: MacroSignal['kind'] = chg > 0 ? 'opportunity' : 'warning';
+    let title = `${chg > 0 ? 'BREAKOUT' : 'BREAKDOWN'} · ${r.symbol}`;
+    let lead = macroPct(chg);
+
+    if (persp.isInvertedForIndia) {
+      // Dollar / INR / Crude / Yield: falling is GREEN ('opportunity') for Indian market
+      kind = persp.sentiment === 'positive' ? 'opportunity' : persp.sentiment === 'negative' ? 'warning' : 'watch';
+      if (normSym === 'USDINR' || normSym === 'EURINR' || normSym === 'GBPINR' || normSym === 'JPYINR') {
+        title = chg < 0 ? `INR ▲ (USD FALL) · ${r.symbol}` : `INR ▼ (USD UP) · ${r.symbol}`;
+        lead = chg < 0 ? `Rupee stronger ${macroPct(chg)}` : `Rupee weaker ${macroPct(chg)}`;
+      } else if (normSym === 'DXY' || normSym === 'USDJPY') {
+        title = chg < 0 ? `DOLLAR FALL (INR/GOLD ▲) · ${r.symbol}` : `DOLLAR SURGE (INR/GOLD ▼) · ${r.symbol}`;
+        lead = chg < 0 ? `Dollar down ${macroPct(chg)}` : `Dollar up ${macroPct(chg)}`;
+      } else {
+        title = chg < 0 ? `INDIA TAILWIND (DROP) · ${r.symbol}` : `INDIA HEADWIND (SPIKE) · ${r.symbol}`;
+        lead = `${macroPct(chg)}`;
+      }
+    }
+
+    add(kind, title, `${lead} · ${r.name} · ${stamp}`, sigTime);
+  });
 
   const findSym = (s: string) => rows.find((r) => r.valid && r.fresh && r.change != null && r.symbol === s) || null;
   const pick = (tests: ((r: (typeof rows)[number]) => boolean)[]) => {
@@ -808,6 +861,9 @@ export function computeMacroAlerts(snapshotRows: FastInfoRow[], snapshotAt: numb
   const nasdaq = pick([(r) => /^\^NDX$|^NDX$|^NQ=F$|^MNQ=F$/i.test(r.symbol)]) || findSym('^IXIC');
   const gold =
     pick([(r) => /^XAUT(?:USDT|USD|[-/]USD)?$/i.test(r.symbol), (r) => /^PAXG(?:USDT|USD|[-/]USD)?$/i.test(r.symbol), (r) => r.symbol === 'GC=F']);
+  const btc =
+    pick([(r) => /^BTC(?:USDT|USD|-USD)?$/i.test(r.symbol)]);
+  const dxy = pick([(r) => /^DX-Y\.NYB$|^DXY$/i.test(r.symbol)]);
   const usdInr = findSym('USDINR=X'),
     wti = findSym('CL=F'),
     brent = findSym('BZ=F'),
@@ -817,11 +873,28 @@ export function computeMacroAlerts(snapshotRows: FastInfoRow[], snapshotAt: numb
     indiaVix = pick([(r) => /INDIA.?VIX|INDIAVIX/i.test(r.symbol)]);
 
   const usdPairs = rows
-    .filter((r) => r.group === 'forex_major' && r.valid && r.fresh && r.change != null && /^[A-Z]{6}=X$/.test(r.symbol) && r.symbol.includes('USD'))
+    .filter(
+      (r) =>
+        r.group === 'forex_major' &&
+        r.valid &&
+        r.fresh &&
+        r.change != null &&
+        /^[A-Z]{6}=X$/.test(r.symbol) &&
+        r.symbol.includes('USD') &&
+        isPreferredAlertSymbol(r.symbol)
+    )
     .map((r) => (r.symbol.startsWith('USD') ? r.change! : -r.change!));
   const usdStrength = usdPairs.length ? usdPairs.reduce((a, b) => a + b, 0) / usdPairs.length : null;
 
-  const cryptos = rows.filter((r) => r.group === 'crypto' && r.valid && r.fresh && r.change != null && !/PAXG|XAUT/i.test(r.symbol));
+  const cryptos = rows.filter(
+    (r) =>
+      r.group === 'crypto' &&
+      r.valid &&
+      r.fresh &&
+      r.change != null &&
+      !/PAXG|XAUT/i.test(r.symbol) &&
+      isPreferredAlertSymbol(r.symbol)
+  );
   const cryptoDown = cryptos.filter((r) => r.change! < 0).length,
     cryptoUp = cryptos.filter((r) => r.change! > 0).length;
   const cryptoAvg = cryptos.length ? cryptos.reduce((a, r) => a + r.change!, 0) / cryptos.length : null;
@@ -837,6 +910,26 @@ export function computeMacroAlerts(snapshotRows: FastInfoRow[], snapshotAt: numb
 
   if (nasdaq && nasdaq.change! <= -2 && gold && gold.change! >= 1)
     add('watch', 'DIVERGENCE · GOLD UP / NASDAQ DOWN', `${gold.symbol} ${macroPct(gold.change)} · ${nasdaq.symbol} ${macroPct(nasdaq.change)}`);
+
+  if (nifty && nifty.change! <= -1.5 && gold && gold.change! >= 1)
+    add('watch', 'INDIA SAFE HAVEN · GOLD UP / NIFTY DOWN', `${gold.symbol} ${macroPct(gold.change)} · ^NSEI ${macroPct(nifty.change)}`);
+
+  if ((dxy && dxy.change! <= -0.4) || (usdInr && usdInr.change! <= -0.35)) {
+    const legs = [
+      dxy && dxy.change! <= -0.4 ? `DXY ${macroPct(dxy.change)}` : null,
+      usdInr && usdInr.change! <= -0.35 ? `USDINR ${macroPct(usdInr.change)}` : null,
+    ].filter(Boolean);
+    add('opportunity', 'DOLLAR FALL · RUPEE & INDIA MARKET ▲', `${legs.join(' · ')} · Rupee stronger & liquidity tailwind for Nifty, Gold & Crypto`);
+  }
+
+  if (usdInr && usdInr.change! >= 0.4 && ((gold && gold.change! >= 1.5) || (btc && btc.change! >= 3.5))) {
+    const legs = [
+      `USDINR ${macroPct(usdInr.change)}`,
+      gold && gold.change! >= 1.5 ? `${gold.symbol} ${macroPct(gold.change)}` : null,
+      btc && btc.change! >= 3.5 ? `${btc.symbol} ${macroPct(btc.change)}` : null,
+    ].filter(Boolean);
+    add('opportunity', 'INDIA HEDGE · INR WEAK / GOLD & CRYPTO UP', legs.join(' · '));
+  }
 
   if (usdStrength != null && Math.abs(usdStrength) >= 0.25 && gold && Math.abs(gold.change!) >= 0.75 && Math.sign(usdStrength) !== Math.sign(gold.change!))
     add(usdStrength > 0 ? 'warning' : 'opportunity', `${usdStrength > 0 ? 'USD UP' : 'USD DOWN'} · GOLD DIVERGENCE`, `FX basket ${macroPct(usdStrength)} · ${gold.symbol} ${macroPct(gold.change)}`);
@@ -858,6 +951,8 @@ export function computeMacroAlerts(snapshotRows: FastInfoRow[], snapshotAt: numb
     add('warning', 'GLOBAL INDICES · BROADLY DOWN', `${globalDown}/${equities.length} indices negative`);
   else if (equities.length && globalUp / equities.length >= 0.7)
     add('opportunity', 'GLOBAL INDICES · BROADLY UP', `${globalUp}/${equities.length} indices positive`);
+
+  signals.sort((a, b) => (b.atMs || 0) - (a.atMs || 0));
 
   return { signals, snapshotState: { receivedAt, age, stale } };
 }

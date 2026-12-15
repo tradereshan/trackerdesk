@@ -3,6 +3,24 @@ import { Bell, Briefcase, LineChart, Play, Star } from 'lucide-react';
 import { SimPrefillTarget, SymbolSource } from '../types';
 import { useAppData } from '../contexts/AppDataContext';
 import { downloadLocal, readStorageJson, writeStorageJson } from '../utils/format';
+import { MAX_ALERT_AGE_MS, normalizeAlarmSymbol } from '../utils/alertDedupe';
+import { playBreakoutAlertChime } from '../utils/sound';
+import { atrArr, emaArr, rsiArr } from '../utils/indicators';
+
+function dedupeDeskAlertLogs(items: any[], now = Date.now()): any[] {
+  const recent = (Array.isArray(items) ? items : [])
+    .filter((item) => item && typeof item.t === 'number' && now - item.t <= MAX_ALERT_AGE_MS)
+    .sort((a, b) => (b.t || 0) - (a.t || 0));
+  const seen = new Set<string>();
+  const out: any[] = [];
+  for (const item of recent) {
+    const key = normalizeAlarmSymbol(item.sym) || String(item.sym || '').toUpperCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out.slice(0, 200);
+}
 
 interface BreakoutDeskViewProps {
   theme?: 'slate' | 'paper';
@@ -24,12 +42,6 @@ async function api(p: string, bases: string[] = BASES): Promise<any> {
   throw new Error('Binance API unreachable');
 }
 
-const ema = (a: number[], p: number): number[] => {
-  const k = 2 / (p + 1);
-  let e = a[0];
-  return a.map((x, i) => (i ? (e = x * k + e * (1 - k)) : e));
-};
-
 const sma = (a: number[], i: number, p: number): number => {
   let s = 0;
   for (let j = i - p + 1; j <= i; j++) s += a[j];
@@ -48,17 +60,6 @@ function wilder(a: number[], p: number): number[] {
     }
   });
   return o;
-}
-
-function rsi(c: number[]): number {
-  const g: number[] = [], l: number[] = [];
-  for (let i = 1; i < c.length; i++) {
-    const d = c[i] - c[i - 1];
-    g.push(d > 0 ? d : 0);
-    l.push(d < 0 ? -d : 0);
-  }
-  const G = wilder(g, 14), L = wilder(l, 14);
-  return 100 - 100 / (1 + G[G.length - 1] / (L[L.length - 1] || 1e-12));
 }
 
 function adx(B: any[], p = 14) {
@@ -91,28 +92,39 @@ function adx(B: any[], p = 14) {
 }
 
 const prep = (raw: any[], dir: number) =>
-  raw.slice(0, -1).map((r) => ({
+  raw.slice(0, -1).map((r, i) => ({
+    t: +r[0] || i,
     o: dir * +r[1],
     h: dir > 0 ? +r[2] : -r[3],
     l: dir > 0 ? +r[3] : -r[2],
     c: dir * +r[4],
     v: +r[5],
     b: dir > 0 ? +r[9] : +r[5] - +r[9],
+    closed: true,
   }));
 
+function trendFromArrays(c: number[], e20: number[], e50: number[], idx: number) {
+  return {
+    ok: c[idx] > e20[idx] && e20[idx] > e50[idx],
+    c50: c[idx] > e50[idx],
+    up: e50[idx] > e50[Math.max(0, idx - 5)],
+  };
+}
+
 function trendOf(B: any[]) {
-  const c = B.map((x) => x.c), e20 = ema(c, 20), e50 = ema(c, 50), n = c.length - 1;
-  return { ok: c[n] > e20[n] && e20[n] > e50[n], c50: c[n] > e50[n], up: e50[n] > e50[n - 5] };
+  const c = B.map((x) => x.c);
+  const e20 = emaArr(c, 20);
+  const e50 = emaArr(c, 50);
+  return trendFromArrays(c, e20, e50, c.length - 1);
 }
 
 function analyze(raw: any[], hraw: any[], btcOk: boolean | null, dir: number, riskUsd: number, btcRet: number | null) {
   const B = prep(raw, dir), n = B.length;
   if (n < 90) return null;
-  const c = B.map((x) => x.c),
-    tr = B.map((x, i) => (i ? Math.max(x.h - x.l, Math.abs(x.h - c[i - 1]), Math.abs(x.l - c[i - 1])) : x.h - x.l)),
-    A = wilder(tr, 14),
-    atr = (i: number) => A[i - 13],
-    a = atr(n - 1);
+  const c = B.map((x) => x.c);
+  const atrSeries = atrArr(B, 14);
+  const atr = (i: number) => atrSeries[Math.max(0, i)] || 1e-9;
+  const a = atr(n - 1);
   const pv: number[] = [];
   for (let i = 3; i < n - 3; i++) {
     let ok = 1;
@@ -150,6 +162,8 @@ function analyze(raw: any[], hraw: any[], btcOk: boolean | null, dir: number, ri
     ck.push({ name, f, note });
   };
   const last = c[n - 1];
+  const ea20 = emaArr(c, 20);
+  const ea50 = emaArr(c, 50);
   add('Level quality', 10, touches >= 3 ? 1 : touches === 2 ? 0.8 : 0.4, touches + ' pivot touch(es) near level');
   const bey = (bk.c - L) / ak;
   add('Closed beyond level (not wick)', 10, brk ? (bey >= 0.15 ? 1 : 0.4) : 0, brk ? bey.toFixed(2) + ' ATR beyond' : 'no close beyond yet');
@@ -169,12 +183,13 @@ function analyze(raw: any[], hraw: any[], btcOk: boolean | null, dir: number, ri
   }
   const ww = w.slice(-100), rk = ww.filter((x) => x <= ww[ww.length - 1]).length / ww.length;
   add('Pre-break squeeze (BB width)', 8, rk <= 0.35 ? 1 : rk <= 0.5 ? 0.5 : 0, 'width percentile ' + (rk * 100).toFixed(0) + '% (low = coiled)');
-  const tt = trendOf(B.slice(0, k + 1));
+  const tt = trendFromArrays(c, ea20, ea50, k);
   add('Trend (EMA20>EMA50, price>EMA50)', 8, tt.ok ? (tt.up ? 1 : 0.7) : tt.c50 ? 0.4 : 0, tt.ok ? 'aligned' : 'not aligned');
   const ht = trendOf(prep(hraw, dir));
   add('Higher-TF trend agrees', 8, ht.ok ? 1 : ht.c50 ? 0.4 : 0, ht.ok ? 'aligned' : 'against / mixed');
   if (btcOk !== null) add('BTC filter', 5, btcOk ? 1 : 0, btcOk ? 'BTC supports direction' : 'BTC against direction');
-  const R = rsi(c.slice(0, k + 1));
+  const rsiSeries = rsiArr(B, 14);
+  const R = rsiSeries[k] ?? 50;
   add('RSI room (55–78)', 6, R >= 55 && R <= 78 ? 1 : (R > 78 && R <= 84) || (R >= 50 && R < 55) ? 0.4 : 0, 'RSI ' + R.toFixed(0));
   const D = adx(B.slice(0, k + 1));
   add('ADX ≥20 with +DI>-DI', 6, D.adx >= 20 && D.pdi > D.mdi ? 1 : D.pdi > D.mdi ? 0.4 : 0, 'ADX ' + D.adx.toFixed(0) + ', +DI ' + D.pdi.toFixed(0) + ' / -DI ' + D.mdi.toFixed(0));
@@ -186,7 +201,7 @@ function analyze(raw: any[], hraw: any[], btcOk: boolean | null, dir: number, ri
   let fails = 0;
   for (let i = best.i + 1; i < k - 1; i++) if (c[i] > L && c.slice(i + 1, i + 4).some((x) => x < L)) fails++;
   add('Few past fakeouts at level', 4, fails === 0 ? 1 : fails === 1 ? 0.5 : 0, fails + ' earlier failed break(s)');
-  const e12 = ema(c, 12), e26 = ema(c, 26), ml = e12.map((v, i) => v - e26[i]), sg = ema(ml, 9), hs = ml.map((v, i) => v - sg[i]);
+  const e12 = emaArr(c, 12), e26 = emaArr(c, 26), ml = e12.map((v, i) => v - e26[i]), sg = emaArr(ml, 9), hs = ml.map((v, i) => v - sg[i]);
   add('MACD momentum rising', 5, hs[k] > 0 && hs[k] > hs[k - 1] ? 1 : hs[k] > 0 ? 0.5 : 0, 'histogram ' + (hs[k] > 0 ? 'supportive' : 'against') + (hs[k] > hs[k - 1] ? ', rising' : ', fading'));
   if (btcRet !== null) {
     const rs = c[n - 1] / c[n - 21] - 1, d = dir * (rs - btcRet);
@@ -207,8 +222,6 @@ function analyze(raw: any[], hraw: any[], btcOk: boolean | null, dir: number, ri
     rr = (target - entry) / risk;
   add('Room to next resistance (R:R)', 8, rr >= 2 ? 1 : rr >= 1.2 ? 0.5 : 0, (nxt ? 'next level' : 'no overhead level') + ', R:R ' + rr.toFixed(1));
   const o0 = Math.max(0, n - 110),
-    ea20 = ema(c, 20),
-    ea50 = ema(c, 50),
     CH = {
       cd: B.slice(o0).map((x) => [dir * x.o, dir > 0 ? x.h : -x.l, dir > 0 ? x.l : -x.h, dir * x.c, x.v]),
       e20: ea20.slice(o0).map((v) => dir * v),
@@ -287,8 +300,10 @@ export const BreakoutDeskView: React.FC<BreakoutDeskViewProps> = ({
   const [selectedKey, setSelectedKey] = useState<string>('');
   const [sortConfig] = useState<{ k: string; d: number }>({ k: 'st', d: 1 });
 
-  // Logs & Seen
-  const [logItems, setLogItems] = useState<any[]>(() => readStorageJson('bd.log', []));
+  // Logs & Seen (1 latest row per symbol, max 2-day retention)
+  const [logItems, setLogItems] = useState<any[]>(() =>
+    dedupeDeskAlertLogs(readStorageJson('bd.log', []))
+  );
   const [seenSet, setSeenSet] = useState<Set<string>>(() => new Set(readStorageJson('bd.seen', [])));
   const [autoScan, setAutoScan] = useState(false);
   const [countdownSec, setCountdownSec] = useState<number>(60);
@@ -479,12 +494,13 @@ export const BreakoutDeskView: React.FC<BreakoutDeskViewProps> = ({
         !seenSet.has([x.sym, x.dir, x.tf, x.bt].join('|'))
     );
     if (!nw.length) return;
+    const now = Date.now();
     const nextSeen = new Set(seenSet);
-    const nextLogs = [...logItems];
+    const additions: any[] = [];
     for (const x of nw) {
       nextSeen.add([x.sym, x.dir, x.tf, x.bt].join('|'));
-      nextLogs.unshift({
-        t: Date.now(),
+      additions.push({
+        t: now,
         sym: x.sym,
         dir: x.dir,
         tf: x.tf,
@@ -495,27 +511,14 @@ export const BreakoutDeskView: React.FC<BreakoutDeskViewProps> = ({
         rr: x.plan.rr,
       });
     }
-    const trimmedLogs = nextLogs.slice(0, 200);
+    const trimmedLogs = dedupeDeskAlertLogs([...additions, ...logItems], now);
     setLogItems(trimmedLogs);
     writeStorageJson('bd.log', trimmedLogs);
     const trimmedSeen = new Set([...nextSeen].slice(-500));
     setSeenSet(trimmedSeen);
     writeStorageJson('bd.seen', [...trimmedSeen]);
     if (soundOn) {
-      try {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        if (AudioCtx) {
-          const ctx = new AudioCtx();
-          const o = ctx.createOscillator();
-          const g = ctx.createGain();
-          o.connect(g);
-          g.connect(ctx.destination);
-          o.frequency.value = 880;
-          g.gain.value = 0.08;
-          o.start();
-          o.stop(ctx.currentTime + 0.25);
-        }
-      } catch {}
+      playBreakoutAlertChime();
     }
   }, [resList, minScore, minRr, soundOn, seenSet, logItems]);
 

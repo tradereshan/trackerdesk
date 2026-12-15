@@ -42,7 +42,22 @@ import {
   formatRefLabel,
   resolveLargerCandleTf,
 } from '../utils/dayLevels';
-import { AxisLevelBadge, drawInsideLeftAxis, measureInsideLeftAxis } from '../utils/chartAxis';
+import {
+  AxisLevelBadge,
+  CanvasRectBox,
+  drawCurrentPricePositionTag,
+  drawInsideLeftAxis,
+  drawLeftAxisGridLines,
+  measureInsideLeftAxis,
+  resolveSafeAxisSpan,
+  resolveSafeAxisStep,
+} from '../utils/chartAxis';
+import {
+  computeNetSymbolPosition,
+  formatNetPositionLineParts,
+  matchesChartSymbol,
+} from '../utils/quickTrade';
+import { useAppData } from '../contexts/AppDataContext';
 import { drawGlobalSessionXAxis } from '../utils/marketSessions';
 import { filterRelevantHighEvents, useMacroCalendarEvents } from '../services/macroCalendar';
 import { drawMacroEventOverlay } from '../utils/macroEventOverlay';
@@ -220,7 +235,13 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
   onUpdateSlot,
   onPromote,
 }) => {
+  const { simTrades, holdings } = useAppData();
+  const simTradesRef = useRef(simTrades);
+  simTradesRef.current = simTrades;
+  const holdingsRef = useRef(holdings);
+  holdingsRef.current = holdings;
   const hostRef = useRef<HTMLDivElement>(null);
+  const bgCvRef = useRef<HTMLCanvasElement>(null);
   const cvRef = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<any>(null);
   const mainSeriesRef = useRef<any>(null);
@@ -252,6 +273,10 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
   themeRef.current = theme;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const prevYScaleRef = useRef<{ span?: number; mode?: string }>({
+    span: settings.yAxisSpan,
+    mode: settings.yAxisMode,
+  });
   const slotRef = useRef(slot);
   slotRef.current = slot;
 
@@ -500,12 +525,15 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
     const chart = LWC.createChart(host, {
       autoSize: true,
       layout: {
-        background: { type: LWC.ColorType.Solid, color: C.bg },
+        background: { type: LWC.ColorType.Solid, color: 'rgba(0, 0, 0, 0)' },
         textColor: C.mute,
         fontFamily: '"JetBrains Mono", ui-monospace, monospace',
         fontSize: 10.5,
       },
-      grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
+      grid: {
+        vertLines: { color: C.grid },
+        horzLines: { color: C.grid, visible: settingsRef.current.yAxisGridOn === false },
+      },
       crosshair: {
         mode: 0,
         vertLine: { color: C.mute, labelBackgroundColor: C.mute, style: 3, width: 1 },
@@ -515,6 +543,10 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
         visible: false,
         borderVisible: false,
         minimumWidth: 0,
+        mode:
+          settingsRef.current.yAxisMode === 'log'
+            ? LWC.PriceScaleMode.Logarithmic
+            : LWC.PriceScaleMode.Normal,
         scaleMargins: { top: 0.04, bottom: 0.11 },
       },
       leftPriceScale: {
@@ -551,9 +583,16 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
     const paintAxis = () => {
       axisRafRef.current = 0;
       const cv = cvRef.current;
+      const bgCv = bgCvRef.current;
       const main = mainSeriesRef.current;
       const list = candlesRef.current;
-      if (!cv || !cv.parentElement || !main || !list.length) return;
+      if (!cv || !cv.parentElement || !main || !list.length) {
+        if (bgCv && bgCv.width > 0 && bgCv.height > 0) {
+          const bctx = bgCv.getContext('2d');
+          bctx?.clearRect(0, 0, bgCv.width, bgCv.height);
+        }
+        return;
+      }
       const dpr = window.devicePixelRatio || 1;
       const W = cv.parentElement.clientWidth;
       const H = cv.parentElement.clientHeight;
@@ -568,6 +607,21 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
       if (!g) return;
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       g.clearRect(0, 0, W, H);
+
+      let bgG: CanvasRenderingContext2D | null = null;
+      if (bgCv && bgCv.parentElement) {
+        if (bgCv.width !== Math.round(W * dpr) || bgCv.height !== Math.round(H * dpr)) {
+          bgCv.width = Math.round(W * dpr);
+          bgCv.height = Math.round(H * dpr);
+          bgCv.style.width = W + 'px';
+          bgCv.style.height = H + 'px';
+        }
+        bgG = bgCv.getContext('2d');
+        if (bgG) {
+          bgG.setTransform(dpr, 0, 0, dpr, 0, 0);
+          bgG.clearRect(0, 0, W, H);
+        }
+      }
       const padB = chart.timeScale().height() || 24;
       const plotH = Math.max(20, H - padB);
       const last = list[list.length - 1];
@@ -925,6 +979,7 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
         : [];
       const allAxisBadges: AxisLevelBadge[] = [...dayAxisBadges, ...keyAxisBadges];
 
+      const safeFixedStep = resolveSafeAxisStep(stNow.yAxisStep, last.c);
       const axisLayout = measureInsideLeftAxis({
         ctx: g,
         plotHeight: plotH,
@@ -938,9 +993,29 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
         levelBadges: allAxisBadges,
         badgePrices: allAxisBadges.map((b) => b.price),
         maxTicks: 5,
+        fixedStep: safeFixedStep,
       });
 
+      if (stNow.yAxisGridOn !== false) {
+        const bgCtx = bgG || g;
+        bgCtx.save();
+        bgCtx.beginPath();
+        bgCtx.rect(0, 0, W, plotH);
+        bgCtx.clip();
+        drawLeftAxisGridLines({
+          ctx: bgCtx,
+          plotLeftX: 0,
+          plotRightX: W,
+          plotHeight: plotH,
+          ticks: axisLayout.ticks,
+          series: main,
+          gridColor: colors.grid,
+        });
+        bgCtx.restore();
+      }
+
       const placedBoxes: { y0: number; y1: number }[] = [];
+      let chg24hTileBox: CanvasRectBox | null = null;
       if (
         refVisible &&
         (lv ||
@@ -1088,6 +1163,7 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
               );
             }
             placedBoxes.push({ y0: by, y1: by + bh });
+            chg24hTileBox = { x0: bx, y0: by, x1: bx + tw, y1: by + bh };
             g.fillStyle = chgCol;
             g.fillRect(bx, by, tw, bh);
             g.fillStyle = '#ffffff';
@@ -1199,6 +1275,95 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
         });
       }
 
+      const openTradesForTile = simTradesRef.current.filter(
+        (t) => t.status === 'OPEN' && matchesChartSymbol(t.symbol, t.source, curSlot.sym, curSlot.src)
+      );
+      const holdingsForTile = holdingsRef.current.filter(
+        (h) => h.qty > 0 && matchesChartSymbol(h.symbol, h.source, curSlot.sym, curSlot.src)
+      );
+      const netPosTile = computeNetSymbolPosition(openTradesForTile, holdingsForTile, last.c, 84.5);
+      if (netPosTile) {
+        const yCurPos = main.priceToCoordinate(last.c);
+        const netParts = formatNetPositionLineParts(
+          netPosTile,
+          stNow.quickTradeShowPnl !== false
+        );
+        const leftBadgeNearCur =
+          chg24hTileBox != null &&
+          yCurPos != null &&
+          Math.abs((chg24hTileBox.y0 + chg24hTileBox.y1) / 2 - yCurPos) < 16;
+        const leftAnchorX = leftBadgeNearCur
+          ? chg24hTileBox!.x1 + 3
+          : axisLayout.axisWidth + 3;
+
+        const occupiedBoxes: CanvasRectBox[] = [];
+        if (chg24hTileBox) {
+          occupiedBoxes.push(chg24hTileBox);
+        }
+        if (yCurPos != null && Number.isFinite(yCurPos)) {
+          for (const tr of openTradesForTile) {
+            const pts = [tr.entryPrice, tr.stopLoss, tr.takeProfit, tr.tp1Price];
+            for (const pVal of pts) {
+              if (pVal == null || !Number.isFinite(pVal) || pVal <= 0) continue;
+              const yLineP = main.priceToCoordinate(pVal);
+              if (yLineP != null && Math.abs(yLineP - yCurPos) < 10) {
+                occupiedBoxes.push({
+                  x0: leftAnchorX,
+                  y0: yLineP - 2,
+                  x1: Math.min(W, leftAnchorX + 200),
+                  y1: yLineP + 2,
+                });
+              }
+            }
+          }
+        }
+        if (yCurPos != null && Number.isFinite(yCurPos)) {
+          const tsTile = chart.timeScale();
+          const lrTile = tsTile.getVisibleLogicalRange();
+          const ti0 = lrTile ? Math.max(0, Math.floor(lrTile.from)) : Math.max(0, list.length - 60);
+          const ti1 = lrTile ? Math.min(list.length - 1, Math.ceil(lrTile.to)) : list.length - 1;
+          const slotTile = lrTile
+            ? tsTile.width() / Math.max(1, lrTile.to - lrTile.from + 1)
+            : tsTile.width() / Math.max(1, list.length);
+          const halfBarW = Math.max(1.5, slotTile * 0.45);
+          for (let ci = ti0; ci <= ti1; ci++) {
+            const bar = list[ci];
+            if (!bar) continue;
+            const yH = main.priceToCoordinate(bar.h);
+            const yL = main.priceToCoordinate(bar.l);
+            if (yH == null || yL == null) continue;
+            const topY = Math.min(yH, yL);
+            const botY = Math.max(yH, yL);
+            if (botY < yCurPos - 12 || topY > yCurPos + 12) continue;
+            const cxBar = tsTile.logicalToCoordinate(ci as any) ?? -9999;
+            occupiedBoxes.push({
+              x0: cxBar - halfBarW,
+              y0: topY,
+              x1: cxBar + halfBarW,
+              y1: botY,
+            });
+          }
+        }
+
+        drawCurrentPricePositionTag({
+          ctx: g,
+          yCur: yCurPos,
+          leftAnchorX,
+          plotRightX: W,
+          plotTopY: 0,
+          plotHeight: plotH,
+          sideTag: netParts.sideTag,
+          qtyText: netParts.qtyText,
+          returnText: netParts.returnText,
+          compactReturnText: netParts.compactReturnText,
+          netSide: netParts.netSide,
+          isProfit: netParts.isProfit,
+          colors,
+          occupiedBoxes,
+          compact: true,
+        });
+      }
+
       drawInsideLeftAxis({
         ctx: g,
         plotHeight: plotH,
@@ -1211,6 +1376,7 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
         layout: axisLayout,
         levelBadges: allAxisBadges,
         maxTicks: 5,
+        fixedStep: safeFixedStep,
       });
 
       const showSessions = settingsRef.current.sessionAxisOn !== false;
@@ -1427,20 +1593,23 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
     return () => registerControls(slot.id, null);
   }, [slot.id, registerControls, syncCrosshair, syncRange]);
 
-  // React to theme and timezone updates
+  // React to theme, timezone, and Y-axis mode/grid updates
   useEffect(() => {
     const ch = chartRef.current;
     if (!ch) return;
     const C = getCssColors(theme);
     const tz = settings.chartTz || INDIA_TZ;
+    const horzGridVisible = settings.yAxisGridOn === false;
+    const priceMode =
+      settings.yAxisMode === 'log' ? LWC.PriceScaleMode.Logarithmic : LWC.PriceScaleMode.Normal;
     ch.applyOptions({
-      layout: { background: { type: LWC.ColorType.Solid, color: C.bg }, textColor: C.mute },
-      grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
+      layout: { background: { type: LWC.ColorType.Solid, color: 'rgba(0, 0, 0, 0)' }, textColor: C.mute },
+      grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid, visible: horzGridVisible } },
       crosshair: {
         vertLine: { color: C.mute, labelBackgroundColor: C.mute },
         horzLine: { color: C.mute, labelBackgroundColor: C.mute },
       },
-      rightPriceScale: { borderColor: C.line },
+      rightPriceScale: { borderColor: C.line, mode: priceMode },
       timeScale: {
         borderColor: C.line,
         tickMarkFormatter: ((t: number, type: number) => lwTick(t, type, tz)) as any,
@@ -1450,7 +1619,24 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
       },
     });
     paintAxisFnRef.current();
-  }, [theme, settings.chartTz, settings.sessionAxisOn, settings.sessionAxisMarkets, settings.macroEventsOn, settings.keyLevelsOn, settings.candleClusterOn, settings.candleClusterLevels, relevantMacroEvents]);
+  }, [
+    theme,
+    settings.chartTz,
+    settings.sessionAxisOn,
+    settings.sessionAxisMarkets,
+    settings.macroEventsOn,
+    settings.keyLevelsOn,
+    settings.candleClusterOn,
+    settings.candleClusterLevels,
+    settings.yAxisMode,
+    settings.yAxisStep,
+    settings.yAxisSpan,
+    settings.yAxisGridOn,
+    settings.quickTradeShowPnl,
+    simTrades,
+    holdings,
+    relevantMacroEvents,
+  ]);
 
   // Apply series data + lightweight overlays
   useEffect(() => {
@@ -1528,12 +1714,39 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
 
     const lastPrice = candles[candles.length - 1].c;
     const prec = lastPrice >= 1000 ? 2 : lastPrice >= 10 ? 2 : lastPrice >= 1 ? 3 : 5;
+    const safeSpan =
+      settings.yAxisMode !== 'log' ? resolveSafeAxisSpan(settings.yAxisSpan, lastPrice) : 0;
     mainSeriesRef.current.applyOptions({
       priceFormat: { type: 'price', precision: prec, minMove: Math.pow(10, -prec) },
+      autoscaleInfoProvider:
+        safeSpan > 0
+          ? (original: () => any) => {
+              const info = typeof original === 'function' ? original() : null;
+              if (!info || !info.priceRange) return info;
+              const { minValue, maxValue } = info.priceRange;
+              const curSpan = maxValue - minValue;
+              if (!Number.isFinite(curSpan) || curSpan >= safeSpan) return info;
+              const mid = (minValue + maxValue) / 2;
+              return {
+                ...info,
+                priceRange: {
+                  minValue: mid - safeSpan / 2,
+                  maxValue: mid + safeSpan / 2,
+                },
+              };
+            }
+          : undefined,
     });
+    const yScaleChanged =
+      prevYScaleRef.current.span !== settings.yAxisSpan ||
+      prevYScaleRef.current.mode !== settings.yAxisMode;
+    prevYScaleRef.current = { span: settings.yAxisSpan, mode: settings.yAxisMode };
 
     const srcBars = settings.ctype === 'ha' ? heikin(candles) : candles;
     const firstLoad = candlesRef.current.length > 0 && !ch._hasInitialFit;
+    if (firstLoad || safeSpan > 0 || yScaleChanged) {
+      ch.priceScale('right').applyOptions({ autoScale: true });
+    }
 
     if (type === 'line' || type === 'area') {
       mainSeriesRef.current.setData(
@@ -1633,6 +1846,10 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
     settings.refMidZoneOn,
     settings.refPctAndBiasOn,
     settings.volumeUnderlayOn,
+    settings.yAxisMode,
+    settings.yAxisSpan,
+    settings.yAxisStep,
+    settings.yAxisGridOn,
     theme,
   ]);
 
@@ -1823,8 +2040,13 @@ const MultiChartPane: React.FC<MultiChartPaneProps> = ({
       </div>
 
       {/* Chart Canvas */}
-      <div className="relative w-full" style={{ height: `${heightPx}px` }}>
-        <div ref={hostRef} className="w-full h-full" />
+      <div className="relative w-full bg-[var(--chart)]" style={{ height: `${heightPx}px` }}>
+        <canvas
+          ref={bgCvRef}
+          className="absolute inset-0 z-0 pointer-events-none"
+          aria-hidden="true"
+        />
+        <div ref={hostRef} className="relative z-[1] w-full h-full" />
         <canvas
           ref={cvRef}
           className="absolute inset-0 z-10 pointer-events-none"

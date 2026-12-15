@@ -37,6 +37,8 @@ import { ASSETS } from '../services/symbols';
 import { useAppData } from '../contexts/AppDataContext';
 import { usePublishPageSheet } from '../hooks/usePublishPageSheet';
 import { downloadLocal, readStorageJson, writeStorageJson } from '../utils/format';
+import { MAX_ALERT_AGE_MS, normalizeAlarmSymbol } from '../utils/alertDedupe';
+import { playBreakoutAlertChime } from '../utils/sound';
 import {
   BROKERS_UPDATED_EVENT,
   readActiveBrokerId,
@@ -92,39 +94,31 @@ function readStoredBreakoutAlerts(): BreakoutAlertRule[] {
   return Array.isArray(raw) ? (raw as BreakoutAlertRule[]) : [];
 }
 
+function dedupeBreakoutLogs(logs: BreakoutAlertTriggerLog[]): BreakoutAlertTriggerLog[] {
+  const now = Date.now();
+  const recent = logs.filter(
+    (row) => row.triggeredAt && Number.isFinite(row.triggeredAt) && now - row.triggeredAt <= MAX_ALERT_AGE_MS
+  );
+  const ordered = [...recent].sort((a, b) => (b.triggeredAt || 0) - (a.triggeredAt || 0));
+  const seen = new Set<string>();
+  const out: BreakoutAlertTriggerLog[] = [];
+  for (const row of ordered) {
+    const key = normalizeAlarmSymbol(row.symbol) || row.symbol.toUpperCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(row);
+  }
+  return out.slice(0, 30);
+}
+
 function readStoredAlertLogs(): BreakoutAlertTriggerLog[] {
   const raw = readStorageJson<unknown>(ALERT_LOGS_KEY, []);
-  return Array.isArray(raw) ? (raw as BreakoutAlertTriggerLog[]) : [];
+  return Array.isArray(raw) ? dedupeBreakoutLogs(raw as BreakoutAlertTriggerLog[]) : [];
 }
 
 function readSeenTriggerKeys(): string[] {
   const raw = readStorageJson<unknown>(ALERT_SEEN_KEY, []);
   return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
-}
-
-function playBreakoutAlertChime() {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const o = ctx.createOscillator();
-    const g = ctx.createGain();
-    o.type = 'sine';
-    o.frequency.setValueAtTime(784, ctx.currentTime);
-    o.frequency.exponentialRampToValueAtTime(1046.5, ctx.currentTime + 0.12);
-    g.gain.setValueAtTime(0.001, ctx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.08, ctx.currentTime + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.28);
-    o.connect(g);
-    g.connect(ctx.destination);
-    o.start();
-    o.stop(ctx.currentTime + 0.29);
-    setTimeout(() => ctx.close().catch(() => undefined), 350);
-  } catch {
-    // ignore audio restrictions
-  }
 }
 
 function sendPushNotification(title: string, body: string, tag?: string) {
@@ -349,7 +343,7 @@ export const LevelBreakoutScannerView: React.FC<LevelBreakoutScannerViewProps> =
         playBreakoutAlertChime();
         persistSeenKeys(seen);
         setAlertLogs((prev) => {
-          const next = [...newLogs, ...prev].slice(0, 30);
+          const next = dedupeBreakoutLogs([...newLogs, ...prev]);
           writeStorageJson(ALERT_LOGS_KEY, next);
           return next;
         });

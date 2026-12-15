@@ -3,6 +3,7 @@ import { Calculator, Layers, Plus, Trash2 } from 'lucide-react';
 import { PortfolioHoldingItem, SimTradeItem, SymbolSource } from '../types';
 import { LiveQuoteResult } from '../services/liveQuote';
 import { computeCrossLiqPrice, computeIsolatedLiqPrice } from '../utils/simAnalytics';
+import { DisplayCurrency, fmtAdaptivePrice, fmtMoney } from '../utils/format';
 
 interface DcaTargetSummary {
   id: string;
@@ -58,22 +59,8 @@ interface SimDcaPlannerPanelProps {
   onToast?: (msg: string) => void;
 }
 
-function fmtUsd(v: number): string {
-  const sign = v < 0 ? '-' : '';
-  return `${sign}$${Math.abs(v).toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-function fmtPrice(v: number, cur: 'USD' | 'INR'): string {
-  const abs = Math.abs(v);
-  const dec = abs >= 1000 ? 2 : abs >= 10 ? 2 : 4;
-  return `${cur === 'INR' ? '₹' : '$'}${v.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: dec,
-  })}`;
-}
+const fmtUsd = (v: number): string => fmtMoney(v, 'USD');
+const fmtPrice = (v: number, cur: DisplayCurrency): string => fmtAdaptivePrice(v, cur);
 
 export const SimDcaPlannerPanel: React.FC<SimDcaPlannerPanelProps> = ({
   openEnriched,

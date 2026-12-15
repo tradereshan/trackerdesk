@@ -22,15 +22,26 @@ export const PANES = [
   { id: 'aroon', l: 'Aroon (14)', cat: 'trend' as const },
   { id: 'vortex', l: 'Vortex (14)', cat: 'trend' as const },
   { id: 'trix', l: 'TRIX (15)', cat: 'trend' as const },
+  { id: 'linreg', l: 'LinReg R² (20)', cat: 'trend' as const },
+  { id: 'er', l: 'Kaufman ER (14)', cat: 'trend' as const },
+  { id: 'elder', l: 'Elder-Ray (13)', cat: 'momentum' as const },
+  { id: 'kst', l: 'KST Osc (Pring)', cat: 'momentum' as const },
   { id: 'squeeze', l: 'Squeeze Mom', cat: 'volatility' as const },
+  { id: 'bbw', l: 'BB Width %', cat: 'volatility' as const },
   { id: 'atr', l: 'ATR (14)', cat: 'volatility' as const },
   { id: 'hv', l: 'Hist Vol (20)', cat: 'volatility' as const },
   { id: 'vol', l: 'Volume', cat: 'volume' as const },
+  { id: 'rvol', l: 'Rel Volume (RVOL)', cat: 'volume' as const },
+  { id: 'cvd', l: 'Cum Vol Delta (CVD)', cat: 'volume' as const },
+  { id: 'pvo', l: 'Vol Oscillator (PVO)', cat: 'volume' as const },
+  { id: 'pvdiv', l: 'Price-Vol Div Tracker', cat: 'volume' as const },
+  { id: 'cdelta', l: 'Vol Delta Flow', cat: 'volume' as const },
   { id: 'mfi', l: 'MFI (14)', cat: 'volume' as const },
   { id: 'obv', l: 'OBV', cat: 'volume' as const },
   { id: 'cmf', l: 'CMF (20)', cat: 'volume' as const },
   { id: 'efi', l: 'Force Index (13)', cat: 'volume' as const },
   { id: 'cko', l: 'Chaikin Osc', cat: 'volume' as const },
+  { id: 'zscore', l: 'Z-Score (20)', cat: 'stats' as const },
   { id: 'chg', l: 'Change %', cat: 'stats' as const },
   { id: 'gap', l: 'Gap %', cat: 'stats' as const },
   { id: 'deliv', l: 'Delivery %', cat: 'stats' as const, nseOnly: true },
@@ -222,6 +233,28 @@ export interface PaneIndicators {
   hv: number[];
   efi: number[];
   cko: number[];
+  linregR2: number[];
+  linregDirR2: number[];
+  linregSlopePct: number[];
+  er: number[];
+  elderBull: number[];
+  elderBear: number[];
+  elderNet: number[];
+  kst: number[];
+  kstSig: number[];
+  volDelta: number[];
+  volDeltaEma: number[];
+  rvol: number[];
+  cvd: number[];
+  cvdEma: number[];
+  pvo: number[];
+  pvoSig: number[];
+  pvoHist: number[];
+  bbw: number[];
+  bbwAvg: number[];
+  zscore: number[];
+  pvDivScore: number[];
+  pvDivSig: number[];
 }
 
 export function indicators(c: Candle[], res: { atr: number[]; rsi: number[] }): PaneIndicators {
@@ -556,6 +589,135 @@ export function indicators(c: Candle[], res: { atr: number[]; rsi: number[] }): 
   const adl10 = emaArr(adl, 10);
   const cko = adl3.map((v, i) => v - adl10[i]);
 
+  // Rolling Linear Regression R² & % Slope (20 bars)
+  const linregR2 = new Array<number>(n).fill(0);
+  const linregDirR2 = new Array<number>(n).fill(0);
+  const linregSlopePct = new Array<number>(n).fill(0);
+  for (let i = 19; i < n; i++) {
+    const win = 20;
+    const start = i - win + 1;
+    let sx = 0;
+    let sy = 0;
+    let sxx = 0;
+    let sxy = 0;
+    let syy = 0;
+    for (let kIdx = 0; kIdx < win; kIdx++) {
+      const y = closes[start + kIdx];
+      sx += kIdx;
+      sy += y;
+      sxx += kIdx * kIdx;
+      sxy += kIdx * y;
+      syy += y * y;
+    }
+    const denX = win * sxx - sx * sx;
+    const denY = win * syy - sy * sy;
+    const num = win * sxy - sx * sy;
+    const r2 = denX > 0 && denY > 0 ? Math.min(1, Math.max(0, (num * num) / (denX * denY))) : 0;
+    const slope = denX > 0 ? num / denX : 0;
+    const meanY = sy / win || closes[i] || 1;
+    linregR2[i] = r2 * 100;
+    linregDirR2[i] = (slope >= 0 ? 1 : -1) * r2 * 100;
+    linregSlopePct[i] = meanY ? (slope / meanY) * 100 : 0;
+  }
+
+  // Kaufman Efficiency Ratio (14 bars, 0..100%)
+  const er = new Array<number>(n).fill(0);
+  for (let i = 14; i < n; i++) {
+    const netChange = Math.abs(closes[i] - closes[i - 14]);
+    let volatilitySum = 0;
+    for (let j = i - 13; j <= i; j++) {
+      volatilitySum += Math.abs(closes[j] - closes[j - 1]);
+    }
+    er[i] = volatilitySum > 1e-12 ? Math.min(100, (netChange / volatilitySum) * 100) : 0;
+  }
+
+  // Elder-Ray Bull & Bear Power (13 EMA)
+  const ema13 = emaArr(closes, 13);
+  const elderBull = highs.map((h, i) => h - ema13[i]);
+  const elderBear = lows.map((l, i) => l - ema13[i]);
+  const elderNet = elderBull.map((b, i) => b + elderBear[i]);
+
+  // Know Sure Thing (Pring KST: ROC 10/15/20/30 smoothed)
+  const rocN = (len: number) =>
+    closes.map((v, i) => (i >= len && closes[i - len] > 0 ? ((v / closes[i - len]) - 1) * 100 : 0));
+  const rcma1 = smaNum(rocN(10), 10, 0);
+  const rcma2 = smaNum(rocN(15), 10, 0);
+  const rcma3 = smaNum(rocN(20), 10, 0);
+  const rcma4 = smaNum(rocN(30), 15, 0);
+  const kst = closes.map((_, i) => rcma1[i] + 2 * rcma2[i] + 3 * rcma3[i] + 4 * rcma4[i]);
+  const kstSig = smaNum(kst, 9, 0);
+
+  // Per-bar CLV Buy/Sell Volume Delta + 20-bar EMA flow + Cumulative Volume Delta (CVD)
+  const volDelta = c.map((x) => {
+    const rng = x.h - x.l;
+    const clv = rng > 0 ? (2 * x.c - x.h - x.l) / rng : x.c >= x.o ? 0.5 : -0.5;
+    return clv * x.v;
+  });
+  const volDeltaEma = emaArr(volDelta, 20);
+  const cvd = new Array<number>(n).fill(0);
+  for (let i = 0; i < n; i++) {
+    cvd[i] = (i ? cvd[i - 1] : 0) + volDelta[i];
+  }
+  const cvdEma = emaArr(cvd, 20);
+
+  // Relative Volume (RVOL 20: current bar volume / trailing 20-bar average)
+  const volSma20 = smaNum(vols, 20, vols[0] || 1);
+  const rvol = vols.map((v, i) => (volSma20[i] > 1e-12 ? v / volSma20[i] : 1));
+
+  // Percentage Volume Oscillator (PVO 12, 26, 9)
+  const volE12 = emaArr(vols, 12);
+  const volE26 = emaArr(vols, 26);
+  const pvo = vols.map((_, i) =>
+    volE26[i] > 1e-12 ? ((volE12[i] - volE26[i]) / volE26[i]) * 100 : 0
+  );
+  const pvoSig = emaArr(pvo, 9);
+  const pvoHist = pvo.map((v, i) => v - pvoSig[i]);
+
+  // Bollinger Bandwidth % (20, 2) + 20-bar Average Baseline
+  const bbw = closes.map((_, i) =>
+    bb20.up[i] != null && bb20.lo[i] != null && bb20.mid[i]
+      ? ((bb20.up[i]! - bb20.lo[i]!) / bb20.mid[i]!) * 100
+      : 0
+  );
+  const bbwAvg = smaNum(bbw, 20, 0);
+
+  // Price Z-Score (20)
+  const zscore = new Array<number>(n).fill(0);
+  for (let i = 19; i < n; i++) {
+    const mid = sma20Num[i];
+    let q = 0;
+    for (let j = i - 19; j <= i; j++) {
+      const d = closes[j] - mid;
+      q += d * d;
+    }
+    const sd = Math.sqrt(q / 20);
+    zscore[i] = sd > 1e-12 ? (closes[i] - mid) / sd : 0;
+  }
+
+  // Price-Volume Divergence Oscillator (Volume-Flow Z-Score minus Price Z-Score, >+1.2 Bull Div / <-1.2 Bear Exhaustion)
+  const cvdSma20 = smaNum(cvd, 20, cvd[0] || 0);
+  const obvSma20 = smaNum(obv, 20, obv[0] || 0);
+  const pvDivScore = new Array<number>(n).fill(0);
+  for (let i = 19; i < n; i++) {
+    const cvdM = cvdSma20[i];
+    const obvM = obvSma20[i];
+    let qC = 0;
+    let qO = 0;
+    for (let j = i - 19; j <= i; j++) {
+      const dC = cvd[j] - cvdM;
+      const dO = obv[j] - obvM;
+      qC += dC * dC;
+      qO += dO * dO;
+    }
+    const sdC = Math.sqrt(qC / 20);
+    const sdO = Math.sqrt(qO / 20);
+    const cvdZ = sdC > 1e-12 ? (cvd[i] - cvdM) / sdC : 0;
+    const obvZ = sdO > 1e-12 ? (obv[i] - obvM) / sdO : 0;
+    const volFlowZ = 0.6 * cvdZ + 0.4 * obvZ;
+    pvDivScore[i] = Math.max(-4, Math.min(4, volFlowZ - zscore[i]));
+  }
+  const pvDivSig = emaArr(pvDivScore, 5);
+
   return {
     macd,
     sig,
@@ -596,6 +758,28 @@ export function indicators(c: Candle[], res: { atr: number[]; rsi: number[] }): 
     hv,
     efi,
     cko,
+    linregR2,
+    linregDirR2,
+    linregSlopePct,
+    er,
+    elderBull,
+    elderBear,
+    elderNet,
+    kst,
+    kstSig,
+    volDelta,
+    volDeltaEma,
+    rvol,
+    cvd,
+    cvdEma,
+    pvo,
+    pvoSig,
+    pvoHist,
+    bbw,
+    bbwAvg,
+    zscore,
+    pvDivScore,
+    pvDivSig,
   };
 }
 
@@ -610,15 +794,20 @@ export interface PivotLevels {
 
 export interface PriceIndicatorLines {
   ema9: number[];
+  ema21: number[];
+  ema55: number[];
+  ema100: number[];
   ema200: number[];
   sma20: (number | null)[];
   sma50: (number | null)[];
   sma200: (number | null)[];
   hma20: number[];
+  kama20: number[];
   vwma20: (number | null)[];
   vwap: number[];
   vwapUp: number[];
   vwapLo: number[];
+  avwapSwing: (number | null)[];
   psar: (number | null)[];
   psarDir: number[];
   tenkan: number[];
@@ -632,6 +821,11 @@ export interface PriceIndicatorLines {
   dcLo: (number | null)[];
   super: (number | null)[];
   superDir: number[];
+  chandelier: (number | null)[];
+  chandelierDir: number[];
+  linregMid: (number | null)[];
+  linregUp: (number | null)[];
+  linregLo: (number | null)[];
   pivots: PivotLevels | null;
 }
 
@@ -643,6 +837,9 @@ export function priceIndicators(c: Candle[], res: { atr: number[]; e20: number[]
   const vol = c.map((x) => x.v);
 
   const ema9 = emaArr(cl, 9);
+  const ema21 = emaArr(cl, 21);
+  const ema55 = emaArr(cl, 55);
+  const ema100 = emaArr(cl, 100);
   const ema200 = emaArr(cl, 200);
   const sma20 = smaArr(cl, 20);
   const sma50 = smaArr(cl, 50);
@@ -820,17 +1017,124 @@ export function priceIndicators(c: Candle[], res: { atr: number[]; e20: number[]
     st[i] = dir[i] === 1 ? fl : fu;
   }
 
+  // Kaufman Adaptive Moving Average (10, 2, 30)
+  const kama20 = new Array<number>(n).fill(cl[0] || 0);
+  const fastSC = 2 / (2 + 1);
+  const slowSC = 2 / (30 + 1);
+  for (let i = 1; i < n; i++) {
+    if (i < 10) {
+      kama20[i] = cl[i];
+      continue;
+    }
+    const signal = Math.abs(cl[i] - cl[i - 10]);
+    let noise = 0;
+    for (let j = i - 9; j <= i; j++) noise += Math.abs(cl[j] - cl[j - 1]);
+    const erVal = noise > 1e-12 ? signal / noise : 0;
+    const sc = Math.pow(erVal * (fastSC - slowSC) + slowSC, 2);
+    kama20[i] = kama20[i - 1] + sc * (cl[i] - kama20[i - 1]);
+  }
+
+  // Chandelier Exit (22, 3.0 * ATR22)
+  const atr22 = atrArr(c, 22);
+  const chandelier: (number | null)[] = new Array(n).fill(null);
+  const chandelierDir = new Array<number>(n).fill(1);
+  let longStop = cl[0] || 0;
+  let shortStop = cl[0] || 0;
+  let chDir = 1;
+  for (let i = 0; i < n; i++) {
+    const start = Math.max(0, i - 21);
+    let hh22 = hi[i];
+    let ll22 = lo[i];
+    for (let j = start; j <= i; j++) {
+      if (hi[j] > hh22) hh22 = hi[j];
+      if (lo[j] < ll22) ll22 = lo[j];
+    }
+    const lsRaw = hh22 - 3 * atr22[i];
+    const ssRaw = ll22 + 3 * atr22[i];
+    if (i === 0) {
+      longStop = lsRaw;
+      shortStop = ssRaw;
+    } else {
+      longStop = cl[i - 1] > longStop ? Math.max(lsRaw, longStop) : lsRaw;
+      shortStop = cl[i - 1] < shortStop ? Math.min(ssRaw, shortStop) : ssRaw;
+      if (cl[i] > shortStop) chDir = 1;
+      else if (cl[i] < longStop) chDir = -1;
+    }
+    chandelierDir[i] = chDir;
+    chandelier[i] = i >= 21 ? (chDir === 1 ? longStop : shortStop) : null;
+  }
+
+  // Rolling Linear Regression Channel (50-bar trailing endpoint + ±2σ residual band)
+  const linregMid: (number | null)[] = new Array(n).fill(null);
+  const linregUp: (number | null)[] = new Array(n).fill(null);
+  const linregLo: (number | null)[] = new Array(n).fill(null);
+  for (let i = 49; i < n; i++) {
+    const win = 50;
+    const start = i - win + 1;
+    let sx = 0;
+    let sy = 0;
+    let sxx = 0;
+    let sxy = 0;
+    for (let kIdx = 0; kIdx < win; kIdx++) {
+      const y = cl[start + kIdx];
+      sx += kIdx;
+      sy += y;
+      sxx += kIdx * kIdx;
+      sxy += kIdx * y;
+    }
+    const den = win * sxx - sx * sx;
+    const slope = den ? (win * sxy - sx * sy) / den : 0;
+    const intercept = (sy - slope * sx) / win;
+    let resVar = 0;
+    for (let kIdx = 0; kIdx < win; kIdx++) {
+      const fitted = intercept + slope * kIdx;
+      const d = cl[start + kIdx] - fitted;
+      resVar += d * d;
+    }
+    const sd = Math.sqrt(resVar / win);
+    const endFit = intercept + slope * (win - 1);
+    linregMid[i] = endFit;
+    linregUp[i] = endFit + 2 * sd;
+    linregLo[i] = endFit - 2 * sd;
+  }
+
+  // Swing-Anchored VWAP (anchored automatically to the major swing high/low in trailing 90 bars)
+  const avwapSwing: (number | null)[] = new Array(n).fill(null);
+  if (n >= 12) {
+    const scanStart = Math.max(0, n - 90);
+    let swHi = scanStart;
+    let swLo = scanStart;
+    for (let i = scanStart; i < n; i++) {
+      if (hi[i] >= hi[swHi]) swHi = i;
+      if (lo[i] <= lo[swLo]) swLo = i;
+    }
+    const anchorIdx = swHi >= swLo ? swHi : swLo;
+    let apv = 0;
+    let av = 0;
+    for (let i = anchorIdx; i < n; i++) {
+      const typ = (hi[i] + lo[i] + cl[i]) / 3;
+      apv += typ * vol[i];
+      av += vol[i];
+      avwapSwing[i] = av > 0 ? apv / av : cl[i];
+    }
+  }
+
   return {
     ema9,
+    ema21,
+    ema55,
+    ema100,
     ema200,
     sma20,
     sma50,
     sma200,
     hma20,
+    kama20,
     vwma20,
     vwap,
     vwapUp,
     vwapLo,
+    avwapSwing,
     psar,
     psarDir,
     tenkan,
@@ -844,6 +1148,11 @@ export function priceIndicators(c: Candle[], res: { atr: number[]; e20: number[]
     dcLo,
     super: st,
     superDir: dir,
+    chandelier,
+    chandelierDir,
+    linregMid,
+    linregUp,
+    linregLo,
     pivots,
   };
 }
@@ -1018,6 +1327,46 @@ export function paneSpec(
         ],
         label: `TRIX (15,9) · ${I.trix[k].toFixed(3)}% · Sig ${I.trixSig[k].toFixed(3)}%`,
       };
+    case 'linreg':
+      return {
+        fixed: [-100, 100],
+        levels: [-50, 0, 50],
+        bars: I.linregDirR2,
+        barCol: (i) => col(I.linregDirR2[i]),
+        lines: [{ a: I.linregR2, col: a1 }],
+        label: `LinReg R² (20) · ${I.linregR2[k].toFixed(0)}% · Slope ${
+          I.linregSlopePct[k] >= 0 ? '+' : ''
+        }${I.linregSlopePct[k].toFixed(2)}%/b`,
+      };
+    case 'er':
+      return {
+        fixed: [0, 100],
+        levels: [20, 45, 70],
+        lines: [{ a: I.er, col: a2 }],
+        label: `Kaufman ER (14) · ${I.er[k].toFixed(0)}% · ${
+          I.er[k] >= 45 ? 'Trending' : I.er[k] <= 20 ? 'Choppy' : 'Mixed'
+        }`,
+      };
+    case 'elder':
+      return {
+        levels: [0],
+        bars: I.elderNet,
+        barCol: (i) => col(I.elderNet[i]),
+        lines: [
+          { a: I.elderBull, col: up },
+          { a: I.elderBear, col: dn },
+        ],
+        label: `Elder-Ray (13) · Bull ${f(I.elderBull[k])} · Bear ${f(I.elderBear[k])}`,
+      };
+    case 'kst':
+      return {
+        levels: [0],
+        lines: [
+          { a: I.kst, col: a2 },
+          { a: I.kstSig, col: a1 },
+        ],
+        label: `KST (Pring) · ${I.kst[k].toFixed(1)} · Sig ${I.kstSig[k].toFixed(1)}`,
+      };
     case 'squeeze':
       return {
         levels: [0],
@@ -1030,6 +1379,16 @@ export function paneSpec(
         },
         lines: [],
         label: `Squeeze Mom (20) · ${f(I.sqzVal[k])} · ${I.sqzOn[k] ? 'Squeeze ON' : 'Released'}`,
+      };
+    case 'bbw':
+      return {
+        levels: [],
+        lines: [
+          { a: I.bbw, col: a2 },
+          { a: I.bbwAvg, col: a1 },
+        ],
+        zeroMin: true,
+        label: `BB Width (20,2) · ${I.bbw[k].toFixed(2)}% · Avg ${I.bbwAvg[k].toFixed(2)}%`,
       };
     case 'atr':
       return {
@@ -1056,6 +1415,76 @@ export function paneSpec(
         label: `Volume · ${fv(c[k].v)} · Avg ${fv(vma[k])}`,
       };
     }
+    case 'rvol':
+      return {
+        levels: [1, 1.8],
+        bars: I.rvol,
+        barCol: (i) => {
+          const r = I.rvol[i];
+          const bullish = c[i].c >= c[i].o;
+          if (r >= 1.8) return bullish ? up : dn;
+          if (r >= 1.1) return bullish ? a2 : a1;
+          return '#64748b';
+        },
+        lines: [],
+        zeroMin: true,
+        label: `Relative Vol (20) · ${I.rvol[k].toFixed(2)}× · ${
+          I.rvol[k] >= 1.8 ? 'Climax' : I.rvol[k] >= 1.15 ? 'Above Avg' : 'Quiet'
+        }`,
+      };
+    case 'cvd':
+      return {
+        levels: [0],
+        lines: [
+          { a: I.cvd, col: a2 },
+          { a: I.cvdEma, col: a1 },
+        ],
+        label: `Cum Vol Delta · ${I.cvd[k] >= 0 ? '+' : ''}${fv(I.cvd[k])} · EMA20 ${fv(I.cvdEma[k])}`,
+      };
+    case 'pvo':
+      return {
+        levels: [0],
+        bars: I.pvoHist,
+        barCol: (i) => col(I.pvoHist[i]),
+        lines: [
+          { a: I.pvo, col: a2 },
+          { a: I.pvoSig, col: a1 },
+        ],
+        label: `Vol Osc (PVO 12,26,9) · ${I.pvo[k].toFixed(1)}% · Sig ${I.pvoSig[k].toFixed(1)}%`,
+      };
+    case 'pvdiv': {
+      const v = I.pvDivScore[k];
+      const tag =
+        v >= 1.25
+          ? 'Bullish Vol Div'
+          : v <= -1.25
+            ? 'Bearish Exhaustion'
+            : Math.abs(v) >= 0.65
+              ? v > 0
+                ? 'Mild Bull Flow'
+                : 'Mild Bear Lag'
+              : 'Aligned';
+      return {
+        levels: [-1.5, 0, 1.5],
+        bars: I.pvDivScore,
+        barCol: (i) => {
+          const val = I.pvDivScore[i];
+          if (val >= 1.25) return up;
+          if (val <= -1.25) return dn;
+          return val >= 0 ? a2 : a1;
+        },
+        lines: [{ a: I.pvDivSig, col: a1 }],
+        label: `Price-Vol Div · ${v >= 0 ? '+' : ''}${v.toFixed(2)}σ · ${tag}`,
+      };
+    }
+    case 'cdelta':
+      return {
+        levels: [0],
+        bars: I.volDelta,
+        barCol: (i) => col(I.volDelta[i]),
+        lines: [{ a: I.volDeltaEma, col: a1 }],
+        label: `Vol Delta Flow · ${I.volDelta[k] >= 0 ? '+' : ''}${fv(I.volDelta[k])} · EMA20 ${fv(I.volDeltaEma[k])}`,
+      };
     case 'mfi':
       return {
         fixed: [0, 100],
@@ -1087,6 +1516,12 @@ export function paneSpec(
         levels: [0],
         lines: [{ a: I.cko, col: a2 }],
         label: `Chaikin Osc (3,10) · ${fv(I.cko[k])}`,
+      };
+    case 'zscore':
+      return {
+        levels: [-2, -1, 0, 1, 2],
+        lines: [{ a: I.zscore, col: a2 }],
+        label: `Z-Score (20) · ${I.zscore[k] >= 0 ? '+' : ''}${I.zscore[k].toFixed(2)}σ`,
       };
     case 'chg':
       return {

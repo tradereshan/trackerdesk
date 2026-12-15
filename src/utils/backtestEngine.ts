@@ -1,84 +1,218 @@
 import { BrokerProfile, Candle } from '../types';
-import { atrArr, boll, emaArr, rsiArr, smaArr } from './indicators';
+import { atrArr, boll, emaArr, indicators, priceIndicators, rsiArr, smaArr } from './indicators';
 import { computePositionMetrics } from './brokerConfig';
 
 export type BacktestStrategyId =
   | 'ema_cross'
-  | 'rsi_reversion'
-  | 'bb_reversion'
+  | 'ema_ribbon'
+  | 'hma_trend'
+  | 'kama_adaptive'
   | 'supertrend'
-  | 'macd_cross'
   | 'donchian_breakout'
+  | 'adx_di_trend'
+  | 'ichimoku_tk'
+  | 'chandelier_trend'
+  | 'psar_trend'
+  | 'rsi_reversion'
   | 'stoch_rsi'
+  | 'macd_cross'
+  | 'bb_reversion'
+  | 'bb_squeeze'
+  | 'zscore_reversion'
+  | 'cci_reversion'
+  | 'vwap_reclaim'
+  | 'pv_divergence'
+  | 'mfi_obv_flow'
   | 'grid_arithmetic'
   | 'grid_geometric'
   | 'grid_futures';
 
 export type BacktestDirection = 'both' | 'long' | 'short';
 export type GridFuturesBias = 'neutral' | 'long' | 'short';
+export type BacktestStrategyGroup = 'trend' | 'momentum' | 'volume' | 'grid';
 
 export interface BacktestStrategyMeta {
   id: BacktestStrategyId;
   name: string;
   category: 'classic' | 'grid';
+  group: BacktestStrategyGroup;
   tagline: string;
   description: string;
 }
 
 export const BACKTEST_STRATEGIES: BacktestStrategyMeta[] = [
+  // Trend & Breakout (10)
   {
     id: 'ema_cross',
     name: 'EMA Crossover',
     category: 'classic',
+    group: 'trend',
     tagline: 'Trend Following',
     description: 'Fast EMA crossing Slow EMA with optional EMA-200 macro trend filter and SL/TP targets.',
   },
   {
-    id: 'rsi_reversion',
-    name: 'RSI Mean Reversion',
+    id: 'ema_ribbon',
+    name: 'EMA Ribbon Stack',
     category: 'classic',
-    tagline: 'Oscillator Reversal',
-    description: 'Enters when RSI recovers from oversold or rejects from overbought zones.',
+    group: 'trend',
+    tagline: '8 / 21 / 55 Alignment',
+    description: 'Enters when 8 > 21 > 55 EMA stack aligns bullishly (or inversely bearishly) with momentum confirmation.',
   },
   {
-    id: 'bb_reversion',
-    name: 'Bollinger Bounce',
+    id: 'hma_trend',
+    name: 'Hull MA Slope Flip',
     category: 'classic',
-    tagline: 'Volatility Band Reversion',
-    description: 'Buys lower-band touches and sells upper-band rejections targeting mid-band or fixed R:R.',
+    group: 'trend',
+    tagline: 'Low-Lag Trend',
+    description: 'Zero-lag Hull Moving Average (20) directional slope turn for rapid trend capture.',
+  },
+  {
+    id: 'kama_adaptive',
+    name: 'Kaufman Adaptive (KAMA)',
+    category: 'classic',
+    group: 'trend',
+    tagline: 'Efficiency Trend',
+    description: 'Adapts smoothing speed to market noise using Kaufman Efficiency Ratio, filtering sideways whipsaws.',
   },
   {
     id: 'supertrend',
     name: 'Supertrend Flip',
     category: 'classic',
+    group: 'trend',
     tagline: 'ATR Trend Rider',
     description: 'Tracks ATR volatility bands and flips Long/Short cleanly on structural trend shifts.',
-  },
-  {
-    id: 'macd_cross',
-    name: 'MACD Momentum',
-    category: 'classic',
-    tagline: 'Momentum Crossover',
-    description: 'Trades MACD/Signal crossovers confirmed by positive/negative histogram expansion.',
   },
   {
     id: 'donchian_breakout',
     name: 'Donchian Breakout',
     category: 'classic',
+    group: 'trend',
     tagline: 'Channel Breakout',
     description: 'Turtle-style N-bar high/low channel breakout with trailing exit or protective stops.',
+  },
+  {
+    id: 'adx_di_trend',
+    name: 'ADX / +DI / −DI Impulse',
+    category: 'classic',
+    group: 'trend',
+    tagline: 'Regime Breakout',
+    description: 'Enters +DI/−DI crossovers confirmed when ADX trend strength exceeds threshold (≥ 20).',
+  },
+  {
+    id: 'ichimoku_tk',
+    name: 'Ichimoku TK + Cloud',
+    category: 'classic',
+    group: 'trend',
+    tagline: 'Kumo Confirmation',
+    description: 'Tenkan/Kijun crossover confirmed above/below Span A/B Ichimoku Cloud.',
+  },
+  {
+    id: 'chandelier_trend',
+    name: 'Chandelier ATR Trail',
+    category: 'classic',
+    group: 'trend',
+    tagline: 'Volatility Stop Flip',
+    description: '22-bar highest-high / lowest-low ATR Chandelier trailing stop directional reversals.',
+  },
+  {
+    id: 'psar_trend',
+    name: 'Parabolic SAR Flip',
+    category: 'classic',
+    group: 'trend',
+    tagline: 'Accelerating Trail',
+    description: 'Captures accelerating price swings on Parabolic SAR stop-and-reverse flips.',
+  },
+
+  // Momentum & Mean-Reversion (7)
+  {
+    id: 'rsi_reversion',
+    name: 'RSI Mean Reversion',
+    category: 'classic',
+    group: 'momentum',
+    tagline: 'Oscillator Reversal',
+    description: 'Enters when RSI recovers from oversold or rejects from overbought zones.',
   },
   {
     id: 'stoch_rsi',
     name: 'Stochastic RSI',
     category: 'classic',
+    group: 'momentum',
     tagline: 'Fast Momentum Timing',
-    description: 'Catches rapid K/D crosses inside oversold (<20) and overbought (>80) zones.',
+    description: 'Catches rapid K/D crosses inside oversold (<35) and overbought (>65) zones.',
   },
+  {
+    id: 'macd_cross',
+    name: 'MACD Momentum',
+    category: 'classic',
+    group: 'momentum',
+    tagline: 'Momentum Crossover',
+    description: 'Trades MACD/Signal crossovers confirmed by positive/negative histogram expansion.',
+  },
+  {
+    id: 'bb_reversion',
+    name: 'Bollinger Bounce',
+    category: 'classic',
+    group: 'momentum',
+    tagline: 'Volatility Band Reversion',
+    description: 'Buys lower-band touches and sells upper-band rejections targeting mid-band or fixed R:R.',
+  },
+  {
+    id: 'bb_squeeze',
+    name: 'BB / Keltner Squeeze',
+    category: 'classic',
+    group: 'momentum',
+    tagline: 'Compression Breakout',
+    description: 'Fires Long/Short when Bollinger Bands expand out of Keltner compression with directional impulse.',
+  },
+  {
+    id: 'zscore_reversion',
+    name: 'Z-Score Reversion (±2σ)',
+    category: 'classic',
+    group: 'momentum',
+    tagline: 'Statistical Mean Revert',
+    description: 'Fades ±2.0σ statistical price extremes back toward the 20-bar rolling mean.',
+  },
+  {
+    id: 'cci_reversion',
+    name: 'CCI (±100) Cycle',
+    category: 'classic',
+    group: 'momentum',
+    tagline: 'Commodity Channel',
+    description: 'Enters when CCI(20) crosses back above −100 (Long) or breaks below +100 (Short).',
+  },
+
+  // Volume & Institutional Flow (3)
+  {
+    id: 'vwap_reclaim',
+    name: 'VWAP + RVOL Reclaim',
+    category: 'classic',
+    group: 'volume',
+    tagline: 'Institutional Fair Value',
+    description: 'Buys/shorts price reclaiming VWAP backed by Relative Volume (RVOL ≥ 1.25×) surge.',
+  },
+  {
+    id: 'pv_divergence',
+    name: 'Price–Volume Divergence',
+    category: 'classic',
+    group: 'volume',
+    tagline: 'CVD + OBV Flow Spread',
+    description: 'Captures hidden accumulation (+1.25σ) and exhaustion (−1.25σ) between price and CVD/OBV flow.',
+  },
+  {
+    id: 'mfi_obv_flow',
+    name: 'MFI + OBV Money Flow',
+    category: 'classic',
+    group: 'volume',
+    tagline: 'Smart-Money Flow',
+    description: 'Combines Money Flow Index (MFI 14) turns with On-Balance Volume rising trend confirmation.',
+  },
+
+  // Grid Bots (3)
   {
     id: 'grid_arithmetic',
     name: 'Arithmetic Grid Bot',
     category: 'grid',
+    group: 'grid',
     tagline: 'Equal Dollar Spacing',
     description: 'Places evenly spaced dollar grid levels between lower & upper bounds, harvesting range swings.',
   },
@@ -86,6 +220,7 @@ export const BACKTEST_STRATEGIES: BacktestStrategyMeta[] = [
     id: 'grid_geometric',
     name: 'Geometric Grid Bot',
     category: 'grid',
+    group: 'grid',
     tagline: 'Equal % Step Spacing',
     description: 'Constant-percentage grid intervals suited for wide crypto volatility and compounding spread.',
   },
@@ -93,6 +228,7 @@ export const BACKTEST_STRATEGIES: BacktestStrategyMeta[] = [
     id: 'grid_futures',
     name: 'Futures / Bias Grid Bot',
     category: 'grid',
+    group: 'grid',
     tagline: 'Leveraged Directional Grid',
     description: 'Grid trading with Neutral, Long, or Short bias, leverage multiplier, and out-of-range SL protection.',
   },
@@ -101,7 +237,7 @@ export const BACKTEST_STRATEGIES: BacktestStrategyMeta[] = [
 export interface BacktestConfig {
   strategyId: BacktestStrategyId;
   initialCapital: number;
-  positionSizePct: number; // % of equity per classic trade (1..100)
+  positionSizePct: number; // % of equity per base leg (5..100)
   feeBps: number; // per side in basis points (e.g. 5 = 0.05%)
   slippageBps: number; // per side in basis points
   direction: BacktestDirection;
@@ -120,6 +256,15 @@ export interface BacktestConfig {
   stMult: number;
   donchianEntry: number;
   donchianExit: number;
+  // Pyramiding & Averaging (Scale-In) params
+  pyramidEnabled?: boolean; // default true
+  averageEnabled?: boolean; // default true
+  maxEntries?: number; // total max legs per position (1..8, default 4)
+  pyramidStepPct?: number; // favorable % move from last pyramid/entry leg to add winner
+  pyramidSizeMult?: number; // size multiplier per pyramid leg vs base leg
+  averageStepPct?: number; // adverse % move from last avg/entry leg to DCA scale-in
+  averageSizeMult?: number; // size multiplier per average leg vs base leg
+  moveSlToBreakevenOnPyramid?: boolean; // lock weighted breakeven SL once pyramiding
   // Grid params
   gridCount: number;
   gridLower: number;
@@ -127,9 +272,18 @@ export interface BacktestConfig {
   gridBias: GridFuturesBias;
   gridLeverage: number;
   gridStopLossOutsidePct: number; // e.g. 5% outside lower/upper triggers emergency stop; 0 = none
-  // Optional broker fee overlay
+  // Optional broker & leverage overlay
   broker?: BrokerProfile | null;
   symbol?: string;
+  leverage?: number;
+}
+
+export interface BacktestScaleEvent {
+  idx: number;
+  t: number;
+  price: number;
+  kind: 'PYRAMID' | 'AVERAGE';
+  qty: number;
 }
 
 export interface BacktestTrade {
@@ -139,7 +293,7 @@ export interface BacktestTrade {
   exitIdx: number;
   entryTime: number;
   exitTime: number;
-  entryPrice: number;
+  entryPrice: number; // Weighted average entry price across all legs
   exitPrice: number;
   qty: number;
   notionalUsd: number;
@@ -148,6 +302,10 @@ export interface BacktestTrade {
   netPnlUsd: number;
   pnlPct: number;
   reason: string;
+  legs?: number;
+  pyramids?: number;
+  averages?: number;
+  scaleEvents?: BacktestScaleEvent[];
 }
 
 export interface BacktestEquityPoint {
@@ -165,6 +323,132 @@ export interface GridLevelInfo {
   holdingQty: number;
 }
 
+export interface BacktestScalingPreset {
+  id: string;
+  name: string;
+  hint: string;
+  patch: {
+    positionSizePct: number;
+    stopLossPct: number;
+    takeProfitPct: number;
+    pyramidEnabled: boolean;
+    averageEnabled: boolean;
+    maxEntries: number;
+    pyramidStepPct: number;
+    pyramidSizeMult: number;
+    averageStepPct: number;
+    averageSizeMult: number;
+    moveSlToBreakevenOnPyramid: boolean;
+  };
+}
+
+export const BACKTEST_SCALING_PRESETS: BacktestScalingPreset[] = [
+  {
+    id: 'balanced_multileg',
+    name: 'Balanced Multi-Leg (Default)',
+    hint: '30% base · +1.5% Pyramid (0.75x) & -2.0% Average (1.25x) · BE Lock',
+    patch: {
+      positionSizePct: 30,
+      stopLossPct: 2.5,
+      takeProfitPct: 5,
+      pyramidEnabled: true,
+      averageEnabled: true,
+      maxEntries: 4,
+      pyramidStepPct: 1.5,
+      pyramidSizeMult: 0.75,
+      averageStepPct: 2.0,
+      averageSizeMult: 1.25,
+      moveSlToBreakevenOnPyramid: true,
+    },
+  },
+  {
+    id: 'aggressive_pyramid',
+    name: 'Aggressive Pyramid Runner',
+    hint: '25% base · Scale winners +1.2% (1.0x up to 5 legs) · Trail BE lock · No DCA',
+    patch: {
+      positionSizePct: 25,
+      stopLossPct: 2.0,
+      takeProfitPct: 8.5,
+      pyramidEnabled: true,
+      averageEnabled: false,
+      maxEntries: 5,
+      pyramidStepPct: 1.2,
+      pyramidSizeMult: 1.0,
+      averageStepPct: 2.0,
+      averageSizeMult: 1.0,
+      moveSlToBreakevenOnPyramid: true,
+    },
+  },
+  {
+    id: 'dca_recovery',
+    name: 'High-Conviction DCA Pullback',
+    hint: '20% base · Average pullbacks -1.5% (1.35x up to 5 legs) · Wider 5% SL',
+    patch: {
+      positionSizePct: 20,
+      stopLossPct: 5.0,
+      takeProfitPct: 4.5,
+      pyramidEnabled: false,
+      averageEnabled: true,
+      maxEntries: 5,
+      pyramidStepPct: 1.5,
+      pyramidSizeMult: 0.75,
+      averageStepPct: 1.5,
+      averageSizeMult: 1.35,
+      moveSlToBreakevenOnPyramid: true,
+    },
+  },
+  {
+    id: 'single_shot',
+    name: 'Strict Single-Entry',
+    hint: '50% base leg · No pyramiding or averaging · Fixed 2% SL / 4% TP',
+    patch: {
+      positionSizePct: 50,
+      stopLossPct: 2.0,
+      takeProfitPct: 4.0,
+      pyramidEnabled: false,
+      averageEnabled: false,
+      maxEntries: 1,
+      pyramidStepPct: 1.5,
+      pyramidSizeMult: 0.75,
+      averageStepPct: 2.0,
+      averageSizeMult: 1.25,
+      moveSlToBreakevenOnPyramid: false,
+    },
+  },
+];
+
+export const LAST_BACKTEST_STORAGE_KEY = 'trackerdesk-last-backtest-v1';
+
+export interface LastBacktestSnapshot {
+  symbol: string;
+  tf: string;
+  strategyId: BacktestStrategyId;
+  strategyName: string;
+  initialCapital: number;
+  winRatePct: number;
+  rewardToRisk: number;
+  totalTrades: number;
+  netReturnPct: number;
+  maxDrawdownPct: number;
+  sharpeApprox: number;
+  updatedAt: number;
+}
+
+export interface SideBreakdownStats {
+  trades: number;
+  wins: number;
+  winRatePct: number;
+  netPnlUsd: number;
+}
+
+export interface LatestBacktestSignal {
+  side: 'LONG' | 'SHORT' | 'FLAT';
+  barIdx: number;
+  time: number;
+  price: number;
+  reason: string;
+}
+
 export interface BacktestResult {
   strategyId: BacktestStrategyId;
   strategyName: string;
@@ -180,13 +464,27 @@ export interface BacktestResult {
   winRatePct: number;
   profitFactor: number;
   sharpeApprox: number;
+  sortinoApprox: number;
+  calmarApprox: number;
   totalTrades: number;
   wins: number;
   losses: number;
   avgWinUsd: number;
   avgLossUsd: number;
+  rewardToRisk: number;
   expectancyUsd: number;
   totalFeesUsd: number;
+  avgHoldBars: number;
+  exposurePct: number;
+  maxConsecWins: number;
+  maxConsecLosses: number;
+  longStats: SideBreakdownStats;
+  shortStats: SideBreakdownStats;
+  latestSignal: LatestBacktestSignal | null;
+  pyramidAddsTotal?: number;
+  averageAddsTotal?: number;
+  avgLegsPerTrade?: number;
+  maxLegsUsed?: number;
   realizedGridProfitUsd?: number;
   unrealizedPnlUsd?: number;
   gridLevels?: GridLevelInfo[];
@@ -294,6 +592,24 @@ function resolveEffectiveSideFeeRate(config: BacktestConfig, samplePrice: number
   return Math.max(0, config.feeBps || 0) / 10000 + slip;
 }
 
+function estimateBarsPerYear(equityCurve: BacktestEquityPoint[]): number {
+  const deltas: number[] = [];
+  const stepLimit = Math.min(equityCurve.length, 48);
+  for (let i = 1; i < stepLimit; i++) {
+    const dt = equityCurve[i].t - equityCurve[i - 1].t;
+    if (Number.isFinite(dt) && dt > 0) deltas.push(dt);
+  }
+  if (!deltas.length) return 252;
+  deltas.sort((a, b) => a - b);
+  const medMs = deltas[Math.floor(deltas.length / 2)];
+  const MS_PER_YEAR = 365.25 * 86_400_000;
+  // Daily or higher candles follow ~252 market sessions/yr (or ~365 for 24/7, conservative 252 baseline); intraday scales by true bars/yr
+  if (medMs >= 20 * 3_600_000) {
+    return Math.min(365, Math.max(52, Math.round(MS_PER_YEAR / medMs) >= 340 ? 252 : Math.round(MS_PER_YEAR / medMs)));
+  }
+  return Math.min(105_192, Math.max(252, Math.round(MS_PER_YEAR / medMs)));
+}
+
 function finalizeMetrics(
   strategyId: BacktestStrategyId,
   initialCapital: number,
@@ -327,23 +643,90 @@ function finalizeMetrics(
   const profitFactor = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? 9.99 : 0;
   const avgWinUsd = winsArr.length > 0 ? grossWin / winsArr.length : 0;
   const avgLossUsd = lossArr.length > 0 ? -grossLoss / lossArr.length : 0;
+  const rewardToRisk =
+    avgLossUsd < 0 ? Math.max(0.1, Math.min(20, avgWinUsd / Math.abs(avgLossUsd))) : avgWinUsd > 0 ? 2.5 : 1;
   const netProfitUsd = finalEquity - initialCapital;
   const netReturnPct = initialCapital > 0 ? (netProfitUsd / initialCapital) * 100 : 0;
   const expectancyUsd = totalTrades > 0 ? trades.reduce((a, t) => a + t.netPnlUsd, 0) / totalTrades : 0;
 
-  // Approximate bar-return Sharpe ratio across equity curve
   const rets: number[] = [];
   for (let i = 1; i < equityCurve.length; i++) {
     const prev = equityCurve[i - 1].equity;
     if (prev > 0) rets.push((equityCurve[i].equity - prev) / prev);
   }
   let sharpeApprox = 0;
-  if (rets.length > 2) {
+  let sortinoApprox = 0;
+  if (rets.length >= 5) {
     const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
     const variance = rets.reduce((a, b) => a + (b - mean) * (b - mean), 0) / rets.length;
     const sd = Math.sqrt(variance);
-    sharpeApprox = sd > 1e-12 ? (mean / sd) * Math.sqrt(Math.min(rets.length, 252)) : 0;
+    const barsPerYear = estimateBarsPerYear(equityCurve);
+    const annScale = Math.sqrt(barsPerYear);
+    const rawSharpe = sd > 1e-12 ? (mean / sd) * annScale : 0;
+    sharpeApprox = Math.max(-15, Math.min(20, rawSharpe));
+    const downVariance = rets.reduce((a, b) => a + (b < 0 ? b * b : 0), 0) / rets.length;
+    const downSd = Math.sqrt(downVariance);
+    const rawSortino = downSd > 1e-12 ? (mean / downSd) * annScale : mean > 0 ? 9.99 : 0;
+    sortinoApprox = Math.max(-15, Math.min(25, rawSortino));
   }
+  const calmarApprox =
+    maxDrawdownPct > 0.05 ? netReturnPct / maxDrawdownPct : netReturnPct > 0 ? 9.99 : 0;
+
+  let maxConsecWins = 0;
+  let maxConsecLosses = 0;
+  let curWinStreak = 0;
+  let curLossStreak = 0;
+  let totalHoldBars = 0;
+
+  let longTrades = 0;
+  let longWins = 0;
+  let longPnl = 0;
+  let shortTrades = 0;
+  let shortWins = 0;
+  let shortPnl = 0;
+
+  for (const t of trades) {
+    totalHoldBars += Math.max(1, t.exitIdx - t.entryIdx);
+    if (t.netPnlUsd > 0) {
+      curWinStreak++;
+      curLossStreak = 0;
+      if (curWinStreak > maxConsecWins) maxConsecWins = curWinStreak;
+    } else {
+      curLossStreak++;
+      curWinStreak = 0;
+      if (curLossStreak > maxConsecLosses) maxConsecLosses = curLossStreak;
+    }
+
+    if (t.side === 'SHORT') {
+      shortTrades++;
+      if (t.netPnlUsd > 0) shortWins++;
+      shortPnl += t.netPnlUsd;
+    } else {
+      longTrades++;
+      if (t.netPnlUsd > 0) longWins++;
+      longPnl += t.netPnlUsd;
+    }
+  }
+
+  const avgHoldBars = totalTrades > 0 ? totalHoldBars / totalTrades : 0;
+  const longStats: SideBreakdownStats = {
+    trades: longTrades,
+    wins: longWins,
+    winRatePct: longTrades > 0 ? (longWins / longTrades) * 100 : 0,
+    netPnlUsd: longPnl,
+  };
+  const shortStats: SideBreakdownStats = {
+    trades: shortTrades,
+    wins: shortWins,
+    winRatePct: shortTrades > 0 ? (shortWins / shortTrades) * 100 : 0,
+    netPnlUsd: shortPnl,
+  };
+
+  const pyramidAddsTotal = trades.reduce((a, t) => a + (t.pyramids || 0), 0);
+  const averageAddsTotal = trades.reduce((a, t) => a + (t.averages || 0), 0);
+  const totalLegs = trades.reduce((a, t) => a + (t.legs || 1), 0);
+  const avgLegsPerTrade = totalTrades > 0 ? totalLegs / totalTrades : 1;
+  const maxLegsUsed = trades.reduce((m, t) => Math.max(m, t.legs || 1), 0);
 
   return {
     strategyId,
@@ -360,39 +743,211 @@ function finalizeMetrics(
     winRatePct,
     profitFactor,
     sharpeApprox,
+    sortinoApprox,
+    calmarApprox,
     totalTrades,
     wins: winsArr.length,
     losses: lossArr.length,
     avgWinUsd,
     avgLossUsd,
+    rewardToRisk,
     expectancyUsd,
     totalFeesUsd,
+    avgHoldBars,
+    exposurePct: extra?.exposurePct ?? 0,
+    maxConsecWins,
+    maxConsecLosses,
+    longStats,
+    shortStats,
+    latestSignal: extra?.latestSignal ?? null,
+    pyramidAddsTotal,
+    averageAddsTotal,
+    avgLegsPerTrade,
+    maxLegsUsed,
     trades,
     equityCurve,
     ...extra,
   };
 }
 
+interface BacktestSeriesCache {
+  closes: number[];
+  emaCache: Map<number, number[]>;
+  atr14?: number[];
+  rsiCache: Map<number, number[]>;
+  bbCache: Map<string, ReturnType<typeof boll>>;
+  stCache: Map<string, (1 | -1)[]>;
+  stochRsiCache: Map<number, { k: number[]; d: number[] }>;
+  macd?: { line: number[]; sig: number[] };
+  ind?: ReturnType<typeof indicators> | null;
+  pInd?: ReturnType<typeof priceIndicators> | null;
+}
+
+const BACKTEST_SERIES_WEAK_CACHE = new WeakMap<Candle[], BacktestSeriesCache>();
+
+function getBacktestSeriesCache(candles: Candle[]): BacktestSeriesCache {
+  let entry = BACKTEST_SERIES_WEAK_CACHE.get(candles);
+  if (!entry) {
+    entry = {
+      closes: candles.map((c) => c.c),
+      emaCache: new Map(),
+      rsiCache: new Map(),
+      bbCache: new Map(),
+      stCache: new Map(),
+      stochRsiCache: new Map(),
+    };
+    BACKTEST_SERIES_WEAK_CACHE.set(candles, entry);
+  }
+  return entry;
+}
+
+function getCachedEma(candles: Candle[], cache: BacktestSeriesCache, period: number): number[] {
+  const p = Math.max(2, Math.floor(period));
+  let res = cache.emaCache.get(p);
+  if (!res) {
+    res = emaArr(cache.closes, p);
+    cache.emaCache.set(p, res);
+  }
+  return res;
+}
+
+function getCachedAtr14(candles: Candle[], cache: BacktestSeriesCache): number[] {
+  if (!cache.atr14) cache.atr14 = atrArr(candles, 14);
+  return cache.atr14;
+}
+
+function getCachedRsi(candles: Candle[], cache: BacktestSeriesCache, period: number): number[] {
+  const p = Math.max(2, Math.floor(period));
+  let res = cache.rsiCache.get(p);
+  if (!res) {
+    res = rsiArr(candles, p);
+    cache.rsiCache.set(p, res);
+  }
+  return res;
+}
+
+function getCachedBands(candles: Candle[], cache: BacktestSeriesCache, period: number, stdDev: number) {
+  const p = Math.max(5, Math.floor(period));
+  const d = Math.max(0.5, stdDev);
+  const key = `${p}|${d}`;
+  let res = cache.bbCache.get(key);
+  if (!res) {
+    res = boll(candles, p, d);
+    cache.bbCache.set(key, res);
+  }
+  return res;
+}
+
+function getCachedSupertrend(candles: Candle[], cache: BacktestSeriesCache, period: number, mult: number) {
+  const p = Math.max(3, Math.floor(period));
+  const m = Math.max(0.5, mult);
+  const key = `${p}|${m}`;
+  let res = cache.stCache.get(key);
+  if (!res) {
+    res = computeSupertrendSeries(candles, p, m);
+    cache.stCache.set(key, res);
+  }
+  return res;
+}
+
+function getCachedMacd(candles: Candle[], cache: BacktestSeriesCache) {
+  if (!cache.macd) {
+    const f = getCachedEma(candles, cache, 12);
+    const s = getCachedEma(candles, cache, 26);
+    const line = cache.closes.map((_, i) => f[i] - s[i]);
+    const sig = emaArr(line, 9);
+    cache.macd = { line, sig };
+  }
+  return cache.macd;
+}
+
+function getCachedStochRsi(candles: Candle[], cache: BacktestSeriesCache, period: number) {
+  const p = Math.max(5, Math.floor(period));
+  let res = cache.stochRsiCache.get(p);
+  if (!res) {
+    res = computeStochRsi(candles, p);
+    cache.stochRsiCache.set(p, res);
+  }
+  return res;
+}
+
+function getCachedInd(candles: Candle[], cache: BacktestSeriesCache) {
+  if (cache.ind === undefined) {
+    const atr = getCachedAtr14(candles, cache);
+    const rsi = getCachedRsi(candles, cache, 14);
+    cache.ind = indicators(candles, { atr, rsi });
+  }
+  return cache.ind;
+}
+
+function getCachedPriceInd(candles: Candle[], cache: BacktestSeriesCache) {
+  if (cache.pInd === undefined) {
+    const atr = getCachedAtr14(candles, cache);
+    const e20 = getCachedEma(candles, cache, 20);
+    cache.pInd = priceIndicators(candles, { atr, e20 });
+  }
+  return cache.pInd;
+}
+
 function runClassicBacktest(candles: Candle[], config: BacktestConfig): BacktestResult {
   const n = candles.length;
-  const closes = candles.map((c) => c.c);
+  const cache = getBacktestSeriesCache(candles);
+  const closes = cache.closes;
   const initialCapital = Math.max(10, config.initialCapital || 10000);
-  const sizeFrac = Math.min(1, Math.max(0.05, (config.positionSizePct || 100) / 100));
+  const sizeFrac = Math.min(1, Math.max(0.05, (config.positionSizePct || 30) / 100));
   const firstClose = closes[0] || 1;
   const feeRate = resolveEffectiveSideFeeRate(config, closes[n - 1] || firstClose);
+  const effectiveLeverage = Math.max(
+    1,
+    Math.min(25, config.leverage ?? (config.gridLeverage > 1 ? config.gridLeverage : 1))
+  );
 
-  // Precompute indicators for selected strategy
-  const fastEma = emaArr(closes, Math.max(2, config.fastPeriod));
-  const slowEma = emaArr(closes, Math.max(3, config.slowPeriod));
-  const ema200 = emaArr(closes, 200);
-  const rsi = rsiArr(candles, Math.max(2, config.rsiPeriod));
-  const bands = boll(candles, Math.max(5, config.bbPeriod), Math.max(0.5, config.bbStdDev));
-  const stDirs = computeSupertrendSeries(candles, Math.max(3, config.stPeriod), Math.max(0.5, config.stMult));
-  const macdFast = emaArr(closes, 12);
-  const macdSlow = emaArr(closes, 26);
-  const macdLine = closes.map((_, i) => macdFast[i] - macdSlow[i]);
-  const macdSig = emaArr(macdLine, 9);
-  const stochRsi = computeStochRsi(candles, Math.max(5, config.rsiPeriod));
+  // Pyramiding & Averaging settings (ON by default when omitted)
+  const pyramidEnabled = config.pyramidEnabled !== false;
+  const averageEnabled = config.averageEnabled !== false;
+  const maxEntries = Math.max(1, Math.min(8, Math.floor(config.maxEntries ?? 4)));
+  const pyramidStepPct = Math.max(0.25, config.pyramidStepPct ?? 1.5);
+  const pyramidSizeMult = Math.max(0.2, Math.min(3, config.pyramidSizeMult ?? 0.75));
+  const averageStepPct = Math.max(0.25, config.averageStepPct ?? 2.0);
+  const averageSizeMult = Math.max(0.2, Math.min(3, config.averageSizeMult ?? 1.25));
+  const moveSlToBreakevenOnPyramid = config.moveSlToBreakevenOnPyramid !== false;
+
+  // Lazy per-strategy indicators backed by WeakMap series cache (zero redundant recomputation)
+  const sid = config.strategyId;
+  const fastEma = sid === 'ema_cross' ? getCachedEma(candles, cache, config.fastPeriod) : [];
+  const slowEma = sid === 'ema_cross' ? getCachedEma(candles, cache, config.slowPeriod) : [];
+  const ema8 = sid === 'ema_ribbon' ? getCachedEma(candles, cache, 8) : [];
+  const ema200 = config.useTrendFilter ? getCachedEma(candles, cache, 200) : [];
+  const rsi = sid === 'rsi_reversion' ? getCachedRsi(candles, cache, config.rsiPeriod) : [];
+  const bands =
+    sid === 'bb_reversion'
+      ? getCachedBands(candles, cache, config.bbPeriod, config.bbStdDev)
+      : { mid: [] as (number | null)[], up: [] as (number | null)[], lo: [] as (number | null)[] };
+  const stDirs = sid === 'supertrend' ? getCachedSupertrend(candles, cache, config.stPeriod, config.stMult) : [];
+  const macdPair = sid === 'macd_cross' ? getCachedMacd(candles, cache) : null;
+  const macdLine = macdPair ? macdPair.line : [];
+  const macdSig = macdPair ? macdPair.sig : [];
+  const stochRsi = sid === 'stoch_rsi' ? getCachedStochRsi(candles, cache, config.rsiPeriod) : { k: [], d: [] };
+
+  const needFullInd =
+    sid === 'adx_di_trend' ||
+    sid === 'bb_squeeze' ||
+    sid === 'zscore_reversion' ||
+    sid === 'cci_reversion' ||
+    sid === 'vwap_reclaim' ||
+    sid === 'pv_divergence' ||
+    sid === 'mfi_obv_flow';
+  const needPriceInd =
+    sid === 'ema_ribbon' ||
+    sid === 'hma_trend' ||
+    sid === 'kama_adaptive' ||
+    sid === 'ichimoku_tk' ||
+    sid === 'chandelier_trend' ||
+    sid === 'psar_trend' ||
+    sid === 'vwap_reclaim';
+
+  const ind = needFullInd ? getCachedInd(candles, cache) : null;
+  const pInd = needPriceInd ? getCachedPriceInd(candles, cache) : null;
 
   const donEntry = Math.max(3, config.donchianEntry);
   const donExit = Math.max(2, config.donchianExit);
@@ -400,6 +955,8 @@ function runClassicBacktest(candles: Candle[], config: BacktestConfig): Backtest
   let equity = initialCapital;
   let totalFeesUsd = 0;
   let tradeId = 1;
+  let barsInMarket = 0;
+  let lastSignalEvent: LatestBacktestSignal | null = null;
   const trades: BacktestTrade[] = [];
   const equityCurve: BacktestEquityPoint[] = [];
 
@@ -407,24 +964,63 @@ function runClassicBacktest(candles: Candle[], config: BacktestConfig): Backtest
     side: 'LONG' | 'SHORT';
     entryIdx: number;
     entryTime: number;
-    entryPrice: number;
+    entryPrice: number; // Weighted avg entry
     qty: number;
+    totalCostUsd: number;
+    baseAllocUsd: number;
     entryFee: number;
     slPrice: number | null;
     tpPrice: number | null;
+    legCount: number;
+    pyramidCount: number;
+    averageCount: number;
+    lastPyramidPrice: number;
+    lastAveragePrice: number;
+    scaleEvents: BacktestScaleEvent[];
   }
   let pos: OpenPos | null = null;
 
   const warmup = Math.max(
-    15,
-    config.strategyId === 'ema_cross'
+    18,
+    sid === 'ema_cross'
       ? config.slowPeriod + 1
-      : config.strategyId === 'donchian_breakout'
+      : sid === 'donchian_breakout'
         ? donEntry + 1
-        : config.strategyId === 'bb_reversion'
+        : sid === 'bb_reversion'
           ? config.bbPeriod + 1
-          : 30
+          : sid === 'ichimoku_tk' || sid === 'ema_ribbon'
+            ? 55
+            : 30
   );
+
+  const slPct = Math.max(0, config.stopLossPct) / 100;
+  const tpPct = Math.max(0, config.takeProfitPct) / 100;
+
+  const recomputeStops = (p: OpenPos) => {
+    let nextSl: number | null =
+      slPct > 0
+        ? p.side === 'LONG'
+          ? p.entryPrice * (1 - slPct)
+          : p.entryPrice * (1 + slPct)
+        : null;
+
+    if (moveSlToBreakevenOnPyramid && p.pyramidCount > 0) {
+      const beSl = p.side === 'LONG' ? p.entryPrice * 1.0005 : p.entryPrice * 0.9995;
+      if (p.side === 'LONG') {
+        nextSl = nextSl != null ? Math.max(nextSl, beSl) : beSl;
+      } else {
+        nextSl = nextSl != null ? Math.min(nextSl, beSl) : beSl;
+      }
+    }
+
+    p.slPrice = nextSl;
+    p.tpPrice =
+      tpPct > 0
+        ? p.side === 'LONG'
+          ? p.entryPrice * (1 + tpPct)
+          : p.entryPrice * (1 - tpPct)
+        : null;
+  };
 
   const closePos = (p: OpenPos, exitIdx: number, exitPrice: number, reason: string) => {
     const exitNotional = p.qty * exitPrice;
@@ -433,7 +1029,7 @@ function runClassicBacktest(candles: Candle[], config: BacktestConfig): Backtest
     const grossPnlUsd = rawDiff * p.qty;
     const feesUsd = p.entryFee + exitFee;
     const netPnlUsd = grossPnlUsd - feesUsd;
-    const entryNotional = p.qty * p.entryPrice;
+    const entryNotional = p.totalCostUsd;
 
     equity += netPnlUsd;
     totalFeesUsd += feesUsd;
@@ -454,46 +1050,187 @@ function runClassicBacktest(candles: Candle[], config: BacktestConfig): Backtest
       netPnlUsd,
       pnlPct: entryNotional > 0 ? (netPnlUsd / entryNotional) * 100 : 0,
       reason,
+      legs: p.legCount,
+      pyramids: p.pyramidCount,
+      averages: p.averageCount,
+      scaleEvents: p.scaleEvents,
     });
+  };
+
+  const tryAverageScale = (p: OpenPos, bar: Candle, barIdx: number): boolean => {
+    if (!averageEnabled || p.legCount >= maxEntries || barIdx >= n - 1) return false;
+    const avgTrig =
+      p.side === 'LONG'
+        ? p.lastAveragePrice * (1 - averageStepPct / 100)
+        : p.lastAveragePrice * (1 + averageStepPct / 100);
+    const insideSl =
+      p.side === 'LONG'
+        ? p.slPrice === null || avgTrig > p.slPrice
+        : p.slPrice === null || avgTrig < p.slPrice;
+    const hitAvg = p.side === 'LONG' ? bar.l <= avgTrig : bar.h >= avgTrig;
+    if (!insideSl || !hitAvg) return false;
+
+    const availUsd = Math.max(0, equity * effectiveLeverage - p.totalCostUsd);
+    const desiredUsd = p.baseAllocUsd * Math.pow(averageSizeMult, p.averageCount + 1);
+    const addUsd = Math.min(availUsd, desiredUsd);
+    if (addUsd < Math.max(10, equity * 0.02)) return false;
+
+    const fillPx =
+      p.side === 'LONG'
+        ? Math.max(bar.l, Math.min(bar.o, avgTrig))
+        : Math.min(bar.h, Math.max(bar.o, avgTrig));
+    const addQty = addUsd / fillPx;
+    const addFee = addUsd * feeRate;
+    p.qty += addQty;
+    p.totalCostUsd += addUsd;
+    p.entryPrice = p.totalCostUsd / p.qty;
+    p.entryFee += addFee;
+    p.legCount++;
+    p.averageCount++;
+    p.lastAveragePrice = fillPx;
+    p.scaleEvents.push({
+      idx: barIdx,
+      t: bar.t,
+      price: fillPx,
+      kind: 'AVERAGE',
+      qty: addQty,
+    });
+    recomputeStops(p);
+    return true;
+  };
+
+  const tryPyramidScale = (p: OpenPos, bar: Candle, barIdx: number): boolean => {
+    if (!pyramidEnabled || p.legCount >= maxEntries || barIdx >= n - 1) return false;
+    const pyrTrig =
+      p.side === 'LONG'
+        ? p.lastPyramidPrice * (1 + pyramidStepPct / 100)
+        : p.lastPyramidPrice * (1 - pyramidStepPct / 100);
+    const hitPyr = p.side === 'LONG' ? bar.h >= pyrTrig : bar.l <= pyrTrig;
+    if (!hitPyr) return false;
+
+    const availUsd = Math.max(0, equity * effectiveLeverage - p.totalCostUsd);
+    const desiredUsd = p.baseAllocUsd * Math.pow(pyramidSizeMult, p.pyramidCount + 1);
+    const addUsd = Math.min(availUsd, desiredUsd);
+    if (addUsd < Math.max(10, equity * 0.02)) return false;
+
+    const fillPx =
+      p.side === 'LONG'
+        ? Math.min(bar.h, Math.max(bar.o, pyrTrig))
+        : Math.max(bar.l, Math.min(bar.o, pyrTrig));
+    const addQty = addUsd / fillPx;
+    const addFee = addUsd * feeRate;
+    p.qty += addQty;
+    p.totalCostUsd += addUsd;
+    p.entryPrice = p.totalCostUsd / p.qty;
+    p.entryFee += addFee;
+    p.legCount++;
+    p.pyramidCount++;
+    p.lastPyramidPrice = fillPx;
+    p.scaleEvents.push({
+      idx: barIdx,
+      t: bar.t,
+      price: fillPx,
+      kind: 'PYRAMID',
+      qty: addQty,
+    });
+    recomputeStops(p);
+    return true;
   };
 
   for (let i = 0; i < n; i++) {
     const bar = candles[i];
 
-    // 1. Check stop-loss / take-profit & strategy exit rules on existing position
+    // 1. Intrabar OHLC path execution:
+    // Bullish bar (c >= o): O -> L -> H -> C ; Bearish bar (c < o): O -> H -> L -> C
+    // Also prevents both averaging and pyramiding on the same candle, and prevents post-DCA immediate TP on same candle bounce unless legitimately crossed after open.
     if (pos) {
       let exited = false;
+      let scaledThisBar = false;
+      const bullishBar = bar.c >= bar.o;
+
+      const checkSlHit = (p: OpenPos) => {
+        if (p.side === 'LONG' ? p.slPrice !== null && bar.l <= p.slPrice : p.slPrice !== null && bar.h >= p.slPrice) {
+          closePos(
+            p,
+            i,
+            p.slPrice!,
+            p.pyramidCount > 0 && moveSlToBreakevenOnPyramid ? 'BE / Trail Stop' : 'Stop Loss'
+          );
+          pos = null;
+          exited = true;
+          return true;
+        }
+        return false;
+      };
+
+      const checkTpHit = (p: OpenPos) => {
+        if (p.side === 'LONG' ? p.tpPrice !== null && bar.h >= p.tpPrice : p.tpPrice !== null && bar.l <= p.tpPrice) {
+          closePos(p, i, p.tpPrice!, 'Take Profit');
+          pos = null;
+          exited = true;
+          return true;
+        }
+        return false;
+      };
+
       if (pos.side === 'LONG') {
-        if (pos.slPrice !== null && bar.l <= pos.slPrice) {
-          closePos(pos, i, pos.slPrice, 'Stop Loss');
-          pos = null;
-          exited = true;
-        } else if (pos.tpPrice !== null && bar.h >= pos.tpPrice) {
-          closePos(pos, i, pos.tpPrice, 'Take Profit');
-          pos = null;
-          exited = true;
+        if (bullishBar) {
+          // O -> L -> H -> C: Adverse leg (DCA then SL) before Favorable leg (TP or Pyramid)
+          scaledThisBar = tryAverageScale(pos, bar, i);
+          if (!checkSlHit(pos)) {
+            if (!scaledThisBar && !checkTpHit(pos)) {
+              tryPyramidScale(pos, bar, i);
+            }
+          }
+        } else {
+          // O -> H -> L -> C: Favorable leg (TP before adverse SL/DCA)
+          if (!checkTpHit(pos)) {
+            scaledThisBar = tryPyramidScale(pos, bar, i);
+            if (!scaledThisBar) {
+              tryAverageScale(pos, bar, i);
+            }
+            checkSlHit(pos);
+          }
         }
       } else {
-        if (pos.slPrice !== null && bar.h >= pos.slPrice) {
-          closePos(pos, i, pos.slPrice, 'Stop Loss');
-          pos = null;
-          exited = true;
-        } else if (pos.tpPrice !== null && bar.l <= pos.tpPrice) {
-          closePos(pos, i, pos.tpPrice, 'Take Profit');
-          pos = null;
-          exited = true;
+        // SHORT position
+        if (bullishBar) {
+          // O -> L -> H -> C: Favorable leg down first (TP before adverse SL/DCA up)
+          if (!checkTpHit(pos)) {
+            scaledThisBar = tryPyramidScale(pos, bar, i);
+            if (!scaledThisBar) {
+              tryAverageScale(pos, bar, i);
+            }
+            checkSlHit(pos);
+          }
+        } else {
+          // O -> H -> L -> C: Adverse leg up first (DCA then SL) before Favorable leg down
+          scaledThisBar = tryAverageScale(pos, bar, i);
+          if (!checkSlHit(pos)) {
+            if (!scaledThisBar && !checkTpHit(pos)) {
+              tryPyramidScale(pos, bar, i);
+            }
+          }
         }
       }
 
-      // Strategy-specific exit (mid-band TP or Donchian trailing channel)
+      // Strategy-specific close-of-bar exit (mid-band TP, Donchian trail, Z-Score 0σ target)
       if (!exited && pos && i >= warmup) {
-        if (config.strategyId === 'bb_reversion' && bands.mid[i] != null) {
+        if (sid === 'bb_reversion' && bands.mid[i] != null) {
           const mid = bands.mid[i]!;
           if ((pos.side === 'LONG' && bar.c >= mid) || (pos.side === 'SHORT' && bar.c <= mid)) {
             closePos(pos, i, bar.c, 'Mid-Band Target');
             pos = null;
+            exited = true;
           }
-        } else if (config.strategyId === 'donchian_breakout') {
+        } else if (sid === 'zscore_reversion' && ind) {
+          const z = ind.zscore[i];
+          if ((pos.side === 'LONG' && z >= 0) || (pos.side === 'SHORT' && z <= 0)) {
+            closePos(pos, i, bar.c, 'Z-Score Mean (0σ)');
+            pos = null;
+            exited = true;
+          }
+        } else if (sid === 'donchian_breakout') {
           let exitHi = -Infinity;
           let exitLo = Infinity;
           for (let j = Math.max(0, i - donExit); j < i; j++) {
@@ -503,12 +1240,13 @@ function runClassicBacktest(candles: Candle[], config: BacktestConfig): Backtest
           if ((pos.side === 'LONG' && bar.c < exitLo) || (pos.side === 'SHORT' && bar.c > exitHi)) {
             closePos(pos, i, bar.c, 'Channel Trail Exit');
             pos = null;
+            exited = true;
           }
         }
       }
     }
 
-    // 2. Evaluate entry signals
+    // 3. Evaluate entry signals across all 20 classic/quant strategies
     let signal: 1 | -1 | 0 = 0;
     if (i >= warmup) {
       switch (config.strategyId) {
@@ -517,36 +1255,38 @@ function runClassicBacktest(candles: Candle[], config: BacktestConfig): Backtest
           const curDiff = fastEma[i] - slowEma[i];
           if (prevDiff <= 0 && curDiff > 0) signal = 1;
           else if (prevDiff >= 0 && curDiff < 0) signal = -1;
-          if (config.useTrendFilter && i >= 200) {
-            if (signal === 1 && bar.c < ema200[i]) signal = 0;
-            if (signal === -1 && bar.c > ema200[i]) signal = 0;
+          break;
+        }
+        case 'ema_ribbon': {
+          if (pInd) {
+            const bullNow = ema8[i] > pInd.ema21[i] && pInd.ema21[i] > pInd.ema55[i];
+            const bullPrev = ema8[i - 1] > pInd.ema21[i - 1] && pInd.ema21[i - 1] > pInd.ema55[i - 1];
+            const bearNow = ema8[i] < pInd.ema21[i] && pInd.ema21[i] < pInd.ema55[i];
+            const bearPrev = ema8[i - 1] < pInd.ema21[i - 1] && pInd.ema21[i - 1] < pInd.ema55[i - 1];
+            if (bullNow && !bullPrev) signal = 1;
+            else if (bearNow && !bearPrev) signal = -1;
           }
           break;
         }
-        case 'rsi_reversion': {
-          if (rsi[i - 1] < config.rsiOversold && rsi[i] >= config.rsiOversold) signal = 1;
-          else if (rsi[i - 1] > config.rsiOverbought && rsi[i] <= config.rsiOverbought) signal = -1;
+        case 'hma_trend': {
+          if (pInd && i >= 2) {
+            const slopeNow = pInd.hma20[i] - pInd.hma20[i - 1];
+            const slopePrev = pInd.hma20[i - 1] - pInd.hma20[i - 2];
+            if (slopePrev <= 0 && slopeNow > 0 && bar.c > pInd.hma20[i]) signal = 1;
+            else if (slopePrev >= 0 && slopeNow < 0 && bar.c < pInd.hma20[i]) signal = -1;
+          }
           break;
         }
-        case 'bb_reversion': {
-          const lo = bands.lo[i];
-          const up = bands.up[i];
-          const prevLo = bands.lo[i - 1];
-          const prevUp = bands.up[i - 1];
-          if (lo != null && prevLo != null && candles[i - 1].l <= prevLo && bar.c > lo) signal = 1;
-          else if (up != null && prevUp != null && candles[i - 1].h >= prevUp && bar.c < up) signal = -1;
+        case 'kama_adaptive': {
+          if (pInd && i >= 2) {
+            if (candles[i - 1].c <= pInd.kama20[i - 1] && bar.c > pInd.kama20[i]) signal = 1;
+            else if (candles[i - 1].c >= pInd.kama20[i - 1] && bar.c < pInd.kama20[i]) signal = -1;
+          }
           break;
         }
         case 'supertrend': {
           if (stDirs[i - 1] === -1 && stDirs[i] === 1) signal = 1;
           else if (stDirs[i - 1] === 1 && stDirs[i] === -1) signal = -1;
-          break;
-        }
-        case 'macd_cross': {
-          const prev = macdLine[i - 1] - macdSig[i - 1];
-          const cur = macdLine[i] - macdSig[i];
-          if (prev <= 0 && cur > 0) signal = 1;
-          else if (prev >= 0 && cur < 0) signal = -1;
           break;
         }
         case 'donchian_breakout': {
@@ -560,6 +1300,47 @@ function runClassicBacktest(candles: Candle[], config: BacktestConfig): Backtest
           else if (bar.c < prevLo && candles[i - 1].c >= prevLo) signal = -1;
           break;
         }
+        case 'adx_di_trend': {
+          if (ind) {
+            const prev = ind.pdi[i - 1] - ind.mdi[i - 1];
+            const cur = ind.pdi[i] - ind.mdi[i];
+            if (ind.adx[i] >= 20) {
+              if (prev <= 0 && cur > 0) signal = 1;
+              else if (prev >= 0 && cur < 0) signal = -1;
+            }
+          }
+          break;
+        }
+        case 'ichimoku_tk': {
+          if (pInd) {
+            const cloudTop = Math.max(pInd.spanA[i], pInd.spanB[i]);
+            const cloudBot = Math.min(pInd.spanA[i], pInd.spanB[i]);
+            const prevTk = pInd.tenkan[i - 1] - pInd.kijun[i - 1];
+            const curTk = pInd.tenkan[i] - pInd.kijun[i];
+            if (prevTk <= 0 && curTk > 0 && bar.c > cloudTop) signal = 1;
+            else if (prevTk >= 0 && curTk < 0 && bar.c < cloudBot) signal = -1;
+          }
+          break;
+        }
+        case 'chandelier_trend': {
+          if (pInd) {
+            if (pInd.chandelierDir[i - 1] === -1 && pInd.chandelierDir[i] === 1) signal = 1;
+            else if (pInd.chandelierDir[i - 1] === 1 && pInd.chandelierDir[i] === -1) signal = -1;
+          }
+          break;
+        }
+        case 'psar_trend': {
+          if (pInd) {
+            if (pInd.psarDir[i - 1] === -1 && pInd.psarDir[i] === 1) signal = 1;
+            else if (pInd.psarDir[i - 1] === 1 && pInd.psarDir[i] === -1) signal = -1;
+          }
+          break;
+        }
+        case 'rsi_reversion': {
+          if (rsi[i - 1] < config.rsiOversold && rsi[i] >= config.rsiOversold) signal = 1;
+          else if (rsi[i - 1] > config.rsiOverbought && rsi[i] <= config.rsiOverbought) signal = -1;
+          break;
+        }
         case 'stoch_rsi': {
           const prev = stochRsi.k[i - 1] - stochRsi.d[i - 1];
           const cur = stochRsi.k[i] - stochRsi.d[i];
@@ -567,16 +1348,88 @@ function runClassicBacktest(candles: Candle[], config: BacktestConfig): Backtest
           else if (prev >= 0 && cur < 0 && stochRsi.k[i] > 65) signal = -1;
           break;
         }
+        case 'macd_cross': {
+          const prev = macdLine[i - 1] - macdSig[i - 1];
+          const cur = macdLine[i] - macdSig[i];
+          if (prev <= 0 && cur > 0) signal = 1;
+          else if (prev >= 0 && cur < 0) signal = -1;
+          break;
+        }
+        case 'bb_reversion': {
+          const lo = bands.lo[i];
+          const up = bands.up[i];
+          const prevLo = bands.lo[i - 1];
+          const prevUp = bands.up[i - 1];
+          if (lo != null && prevLo != null && candles[i - 1].l <= prevLo && bar.c > lo) signal = 1;
+          else if (up != null && prevUp != null && candles[i - 1].h >= prevUp && bar.c < up) signal = -1;
+          break;
+        }
+        case 'bb_squeeze': {
+          if (ind) {
+            const released = ind.sqzOn[i - 1] && !ind.sqzOn[i];
+            const momFlipBull = ind.sqzVal[i] > 0 && ind.sqzVal[i - 1] <= 0 && !ind.sqzOn[i];
+            const momFlipBear = ind.sqzVal[i] < 0 && ind.sqzVal[i - 1] >= 0 && !ind.sqzOn[i];
+            if ((released && ind.sqzVal[i] > 0) || momFlipBull) signal = 1;
+            else if ((released && ind.sqzVal[i] < 0) || momFlipBear) signal = -1;
+          }
+          break;
+        }
+        case 'zscore_reversion': {
+          if (ind) {
+            if (ind.zscore[i - 1] < -2.0 && ind.zscore[i] >= -2.0) signal = 1;
+            else if (ind.zscore[i - 1] > 2.0 && ind.zscore[i] <= 2.0) signal = -1;
+          }
+          break;
+        }
+        case 'cci_reversion': {
+          if (ind) {
+            if (ind.cci[i - 1] < -100 && ind.cci[i] >= -100) signal = 1;
+            else if (ind.cci[i - 1] > 100 && ind.cci[i] <= 100) signal = -1;
+          }
+          break;
+        }
+        case 'vwap_reclaim': {
+          if (pInd && ind) {
+            const v = pInd.vwap[i];
+            const pv = pInd.vwap[i - 1];
+            const rvolOk = ind.rvol[i] >= 1.25;
+            if (candles[i - 1].c <= pv && bar.c > v && rvolOk) signal = 1;
+            else if (candles[i - 1].c >= pv && bar.c < v && rvolOk) signal = -1;
+          }
+          break;
+        }
+        case 'pv_divergence': {
+          if (ind) {
+            if (ind.pvDivScore[i - 1] < 1.25 && ind.pvDivScore[i] >= 1.25) signal = 1;
+            else if (ind.pvDivScore[i - 1] > -1.25 && ind.pvDivScore[i] <= -1.25) signal = -1;
+          }
+          break;
+        }
+        case 'mfi_obv_flow': {
+          if (ind) {
+            const obvRising = i >= 5 && ind.obv[i] > ind.obv[i - 5];
+            const obvFalling = i >= 5 && ind.obv[i] < ind.obv[i - 5];
+            if (ind.mfi[i - 1] < 30 && ind.mfi[i] >= 30 && obvRising) signal = 1;
+            else if (ind.mfi[i - 1] > 70 && ind.mfi[i] <= 70 && obvFalling) signal = -1;
+          }
+          break;
+        }
+      }
+
+      if (config.useTrendFilter && i >= 200) {
+        if (signal === 1 && bar.c < ema200[i]) signal = 0;
+        if (signal === -1 && bar.c > ema200[i]) signal = 0;
       }
     }
 
-    // Reverse or open position
+    // 4. Reverse, Pyramid-on-Signal (optional same-side repeat signal), or Open New Position
     if (signal !== 0 && i < n - 1) {
       const wantSide: 'LONG' | 'SHORT' = signal === 1 ? 'LONG' : 'SHORT';
       if (pos && pos.side !== wantSide) {
         closePos(pos, i, bar.c, 'Opposite Signal');
         pos = null;
       }
+
       const allowed =
         config.direction === 'both' ||
         (config.direction === 'long' && wantSide === 'LONG') ||
@@ -586,24 +1439,41 @@ function runClassicBacktest(candles: Candle[], config: BacktestConfig): Backtest
         const allocUsd = equity * sizeFrac;
         const qty = allocUsd / bar.c;
         const entryFee = allocUsd * feeRate;
-        const slPct = Math.max(0, config.stopLossPct) / 100;
-        const tpPct = Math.max(0, config.takeProfitPct) / 100;
         pos = {
           side: wantSide,
           entryIdx: i,
           entryTime: bar.t,
           entryPrice: bar.c,
           qty,
+          totalCostUsd: allocUsd,
+          baseAllocUsd: allocUsd,
           entryFee,
           slPrice: slPct > 0 ? (wantSide === 'LONG' ? bar.c * (1 - slPct) : bar.c * (1 + slPct)) : null,
           tpPrice: tpPct > 0 ? (wantSide === 'LONG' ? bar.c * (1 + tpPct) : bar.c * (1 - tpPct)) : null,
+          legCount: 1,
+          pyramidCount: 0,
+          averageCount: 0,
+          lastPyramidPrice: bar.c,
+          lastAveragePrice: bar.c,
+          scaleEvents: [],
         };
       }
+    }
+
+    if (signal !== 0) {
+      lastSignalEvent = {
+        side: signal === 1 ? 'LONG' : 'SHORT',
+        barIdx: i,
+        time: bar.t,
+        price: bar.c,
+        reason: `${BACKTEST_STRATEGIES.find((s) => s.id === config.strategyId)?.name || config.strategyId} signal`,
+      };
     }
 
     // Mark-to-market equity curve
     let mtm = equity;
     if (pos) {
+      barsInMarket++;
       const diff = pos.side === 'LONG' ? bar.c - pos.entryPrice : pos.entryPrice - bar.c;
       mtm += diff * pos.qty - pos.entryFee;
     }
@@ -632,7 +1502,18 @@ function runClassicBacktest(candles: Candle[], config: BacktestConfig): Backtest
     buyHoldReturnPct,
     trades,
     equityCurve,
-    totalFeesUsd
+    totalFeesUsd,
+    {
+      exposurePct: n > 0 ? (barsInMarket / n) * 100 : 0,
+      latestSignal:
+        lastSignalEvent || {
+          side: 'FLAT',
+          barIdx: n - 1,
+          time: candles[n - 1].t,
+          price: closes[n - 1],
+          reason: 'No entry trigger in lookback window',
+        },
+    }
   );
 }
 
@@ -671,7 +1552,6 @@ function runGridBacktest(candles: Candle[], config: BacktestConfig): BacktestRes
   const usdPerGrid = totalExposureUsd / gridCount;
   const fillsPerLevel = new Array<number>(prices.length).fill(0);
 
-  // Track grid slots: each grid band i covers buy at prices[i], take-profit sell at prices[i + 1]
   interface GridLot {
     levelIdx: number;
     entryIdx: number;
@@ -682,9 +1562,10 @@ function runGridBacktest(candles: Candle[], config: BacktestConfig): BacktestRes
     side: 'LONG' | 'SHORT';
   }
 
-  const activeLots = new Map<number, GridLot>(); // keyed by levelIdx
+  const activeLots = new Map<number, GridLot>();
   let realizedPnlUsd = 0;
   let totalFeesUsd = 0;
+  let barsInMarket = 0;
   let tradeId = 1;
   const trades: BacktestTrade[] = [];
   const equityCurve: BacktestEquityPoint[] = [];
@@ -696,11 +1577,9 @@ function runGridBacktest(candles: Candle[], config: BacktestConfig): BacktestRes
   const stopUpper = slPad > 0 ? upper * (1 + slPad) : null;
   let stoppedOutByBoundary = false;
 
-  // Initialize grid inventory at candle 0 close
   const p0 = candles[0].c;
   for (let idx = 0; idx < gridCount; idx++) {
     if (!isShortBias) {
-      // Standard & Long grids hold lots for levels above p0 (bought at market to sell higher)
       if (prices[idx] >= p0 || (isLongBias && idx >= Math.floor(gridCount * 0.35))) {
         const qty = usdPerGrid / p0;
         const fee = usdPerGrid * feeRate;
@@ -715,7 +1594,6 @@ function runGridBacktest(candles: Candle[], config: BacktestConfig): BacktestRes
         });
       }
     } else {
-      // Short-bias grid opens short slots below current price to cover at lower grids
       if (prices[idx + 1] <= p0) {
         const qty = usdPerGrid / p0;
         const fee = usdPerGrid * feeRate;
@@ -738,12 +1616,10 @@ function runGridBacktest(candles: Candle[], config: BacktestConfig): BacktestRes
     const bar = candles[i];
 
     if (!stoppedOutByBoundary) {
-      // Construct conservative intra-bar waypoints
       const waypoints =
         bar.c >= bar.o ? [bar.o, bar.l, bar.h, bar.c] : [bar.o, bar.h, bar.l, bar.c];
 
       for (const wp of waypoints) {
-        // Check emergency stop boundary if enabled
         if (
           (stopLower !== null && wp <= stopLower) ||
           (stopUpper !== null && wp >= stopUpper)
@@ -781,7 +1657,6 @@ function runGridBacktest(candles: Candle[], config: BacktestConfig): BacktestRes
         }
 
         if (!isShortBias) {
-          // Price moving down: fill empty buy grids
           if (wp < prevRefPrice) {
             for (let g = gridCount - 1; g >= 0; g--) {
               const buyPx = prices[g];
@@ -801,7 +1676,6 @@ function runGridBacktest(candles: Candle[], config: BacktestConfig): BacktestRes
               }
             }
           }
-          // Price moving up: close held grid lots at next level up (g + 1)
           if (wp > prevRefPrice) {
             for (let g = 0; g < gridCount; g++) {
               const sellPx = prices[g + 1];
@@ -837,7 +1711,6 @@ function runGridBacktest(candles: Candle[], config: BacktestConfig): BacktestRes
             }
           }
         } else {
-          // Short-bias grid: sell rallies at prices[g + 1], cover dips at prices[g]
           if (wp > prevRefPrice) {
             for (let g = 0; g < gridCount; g++) {
               const sellPx = prices[g + 1];
@@ -897,7 +1770,7 @@ function runGridBacktest(candles: Candle[], config: BacktestConfig): BacktestRes
       }
     }
 
-    // Mark-to-market unrealized PnL of remaining open grid inventory
+    if (activeLots.size > 0) barsInMarket++;
     let openUnrealized = 0;
     for (const lot of activeLots.values()) {
       const diff = lot.side === 'LONG' ? bar.c - lot.entryPrice : lot.entryPrice - bar.c;
@@ -943,6 +1816,14 @@ function runGridBacktest(candles: Candle[], config: BacktestConfig): BacktestRes
     equityCurve,
     totalFeesUsd,
     {
+      exposurePct: n > 0 ? (barsInMarket / n) * 100 : 0,
+      latestSignal: {
+        side: isShortBias ? 'SHORT' : 'LONG',
+        barIdx: n - 1,
+        time: candles[n - 1].t,
+        price: lastClose,
+        reason: `${config.gridCount}-level ${config.gridBias.toUpperCase()} grid active`,
+      },
       realizedGridProfitUsd: realizedPnlUsd,
       unrealizedPnlUsd: finalUnrealized,
       gridLevels,
@@ -997,6 +1878,7 @@ export interface OptimizeCell {
   oosReturnPct: number;
   oosProfitFactor: number;
   oosTrades: number;
+  wfScore?: number;
 }
 
 export interface OptimizeGridResult {
@@ -1011,13 +1893,38 @@ export interface OptimizeGridResult {
   totalBars: number;
 }
 
-function getGridAxesForStrategy(strategyId: BacktestStrategyId): {
+function getGridAxesForStrategy(
+  strategyId: BacktestStrategyId,
+  config: BacktestConfig,
+  optimizeMode: 'strategy' | 'scaling' = 'strategy'
+): {
   rowParamLabel: string;
   colParamLabel: string;
   rows: { label: string; apply: (c: BacktestConfig) => Partial<BacktestConfig> }[];
   cols: { label: string; apply: (c: BacktestConfig) => Partial<BacktestConfig> }[];
   isValidPair?: (rowValIdx: number, colValIdx: number) => boolean;
 } {
+  if (optimizeMode === 'scaling' && !isGridStrategy(strategyId)) {
+    if (config.pyramidEnabled !== false || config.averageEnabled !== false) {
+      const pyrSteps = [0.75, 1.25, 1.5, 2.5, 3.5];
+      const avgSteps = [1.0, 1.5, 2.0, 3.0, 4.0];
+      return {
+        rowParamLabel: 'Pyramid %',
+        colParamLabel: 'Average %',
+        rows: pyrSteps.map((v) => ({ label: `${v}%`, apply: () => ({ pyramidStepPct: v }) })),
+        cols: avgSteps.map((v) => ({ label: `${v}%`, apply: () => ({ averageStepPct: v }) })),
+      };
+    }
+    const sls = [1.0, 1.5, 2.5, 4.0, 6.0];
+    const tps = [2.0, 4.0, 6.0, 8.0, 12.0];
+    return {
+      rowParamLabel: 'Stop Loss %',
+      colParamLabel: 'Take Profit %',
+      rows: sls.map((v) => ({ label: `${v}%`, apply: () => ({ stopLossPct: v }) })),
+      cols: tps.map((v) => ({ label: `${v}%`, apply: () => ({ takeProfitPct: v }) })),
+    };
+  }
+
   switch (strategyId) {
     case 'ema_cross': {
       const fasts = [5, 8, 9, 12, 15];
@@ -1098,16 +2005,18 @@ function getGridAxesForStrategy(strategyId: BacktestStrategyId): {
 
 export function runParameterGridOptimization(
   candles: Candle[],
-  baseConfig: BacktestConfig
+  baseConfig: BacktestConfig,
+  optimizeMode: 'strategy' | 'scaling' = 'strategy'
 ): OptimizeGridResult {
-  const axes = getGridAxesForStrategy(baseConfig.strategyId);
+  const axes = getGridAxesForStrategy(baseConfig.strategyId, baseConfig, optimizeMode);
   const splitBarIdx = Math.max(20, Math.floor(candles.length * 0.7));
   const isCandles = candles.slice(0, splitBarIdx);
-  const oosCandles = candles.slice(Math.max(0, splitBarIdx - 35)); // small indicator warmup overlap, evaluation on full vs IS/OOS
+  const oosCandles = candles.slice(Math.max(0, splitBarIdx - 55));
   const canWalkForward = isCandles.length >= 25 && oosCandles.length >= 25;
 
   const cells: OptimizeCell[][] = [];
   let bestCell: OptimizeCell | null = null;
+  let bestWfScore = -Infinity;
 
   for (let ri = 0; ri < axes.rows.length; ri++) {
     const rowCells: OptimizeCell[] = [];
@@ -1135,6 +2044,7 @@ export function runParameterGridOptimization(
           oosReturnPct: 0,
           oosProfitFactor: 0,
           oosTrades: 0,
+          wfScore: -999,
         });
         continue;
       }
@@ -1143,6 +2053,15 @@ export function runParameterGridOptimization(
       const fullRes = runStrategyBacktest(candles, cellConfig);
       const isRes = canWalkForward ? runStrategyBacktest(isCandles, cellConfig) : fullRes;
       const oosRes = canWalkForward ? runStrategyBacktest(oosCandles, cellConfig) : fullRes;
+
+      // Walk-forward blended score rewards consistent out-of-sample profitability & controlled drawdown over in-sample curve-fitting
+      const wfScore = canWalkForward
+        ? oosRes.netReturnPct * 0.65 +
+          isRes.netReturnPct * 0.25 +
+          Math.min(2.5, oosRes.profitFactor - 1) * 4 -
+          fullRes.maxDrawdownPct * 0.2 +
+          (oosRes.totalTrades >= 2 ? 2 : -5)
+        : fullRes.netReturnPct - fullRes.maxDrawdownPct * 0.25;
 
       const cell: OptimizeCell = {
         rowIdx: ri,
@@ -1160,9 +2079,11 @@ export function runParameterGridOptimization(
         oosReturnPct: oosRes.netReturnPct,
         oosProfitFactor: oosRes.profitFactor,
         oosTrades: oosRes.totalTrades,
+        wfScore: Number(wfScore.toFixed(2)),
       };
 
-      if (!bestCell || cell.netReturnPct > bestCell.netReturnPct) {
+      if (!bestCell || wfScore > bestWfScore) {
+        bestWfScore = wfScore;
         bestCell = cell;
       }
       rowCells.push(cell);
@@ -1182,4 +2103,3 @@ export function runParameterGridOptimization(
     totalBars: candles.length,
   };
 }
-

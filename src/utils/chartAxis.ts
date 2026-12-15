@@ -24,29 +24,96 @@ export interface AxisLevelBadge {
   label?: string;
 }
 
-export function computeNicePriceTicks(pMin: number, pMax: number, maxTicks = 7): number[] {
+export function resolveSafeAxisStep(
+  rawStep: number | undefined,
+  refPrice: number | null | undefined
+): number | undefined {
+  if (!rawStep || !Number.isFinite(rawStep) || rawStep <= 0) return undefined;
+  if (!refPrice || !Number.isFinite(refPrice) || refPrice <= 0) return rawStep;
+  if (rawStep >= refPrice * 0.5 || rawStep < refPrice * 1e-5) return undefined;
+  return rawStep;
+}
+
+export function resolveSafeAxisSpan(
+  rawSpan: number | undefined,
+  refPrice: number | null | undefined
+): number {
+  if (!rawSpan || !Number.isFinite(rawSpan) || rawSpan <= 0) return 0;
+  if (!refPrice || !Number.isFinite(refPrice) || refPrice <= 0) return rawSpan;
+  if (rawSpan >= refPrice * 2 || rawSpan < refPrice * 1e-4) return 0;
+  return rawSpan;
+}
+
+export function computeNicePriceTicks(
+  pMin: number,
+  pMax: number,
+  maxTicks = 7,
+  fixedStep?: number
+): number[] {
   const span = pMax - pMin;
   if (!Number.isFinite(span) || span <= 0) return [];
-  const count = Math.max(2, maxTicks);
-  const rawStep = span / count;
-  const pow10 = Math.pow(10, Math.floor(Math.log10(rawStep)));
-  if (!Number.isFinite(pow10) || pow10 <= 0) return [];
-  const frac = rawStep / pow10;
-  const mult = frac <= 1.2 ? 1 : frac <= 2.4 ? 2 : frac <= 5.5 ? 5 : 10;
-  const step = mult * pow10;
+
+  let step = 0;
+  if (fixedStep && Number.isFinite(fixedStep) && fixedStep > 0) {
+    step = fixedStep;
+    const multipliers = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
+    for (const m of multipliers) {
+      const cand = fixedStep * m;
+      if (span / cand <= 16) {
+        step = cand;
+        break;
+      }
+      step = cand;
+    }
+  } else {
+    const count = Math.max(2, maxTicks);
+    const rawStep = span / count;
+    const pow10 = Math.pow(10, Math.floor(Math.log10(rawStep)));
+    if (!Number.isFinite(pow10) || pow10 <= 0) return [];
+    const frac = rawStep / pow10;
+    const mult = frac <= 1.2 ? 1 : frac <= 2.4 ? 2 : frac <= 5.5 ? 5 : 10;
+    step = mult * pow10;
+  }
+
   if (!Number.isFinite(step) || step <= 0) return [];
 
-  const first = Math.ceil(pMin / step) * step;
+  const first = Math.ceil((pMin - step * 1e-9) / step) * step;
   const out: number[] = [];
-  const guardLimit = 24;
+  const guardLimit = 32;
   for (let i = 0; i < guardLimit; i++) {
     const val = first + i * step;
     if (val > pMax + step * 1e-6) break;
-    // Normalize floating-point noise
     const clean = Math.abs(val) < step * 1e-9 ? 0 : Number(val.toPrecision(12));
     out.push(clean);
   }
   return out;
+}
+
+export function drawLeftAxisGridLines(params: {
+  ctx: CanvasRenderingContext2D;
+  plotLeftX?: number;
+  plotRightX: number;
+  plotHeight: number;
+  ticks: number[];
+  series: { priceToCoordinate: (p: number) => number | null };
+  gridColor: string;
+}): void {
+  const { ctx, plotLeftX = 0, plotRightX, plotHeight, ticks, series, gridColor } = params;
+  if (!ticks.length || plotRightX <= plotLeftX) return;
+  ctx.save();
+  ctx.strokeStyle = gridColor;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  for (const t of ticks) {
+    const y = series.priceToCoordinate(t);
+    if (y == null || !Number.isFinite(y) || y < 2 || y > plotHeight - 2) continue;
+    const yy = Math.round(y) + 0.5;
+    ctx.moveTo(plotLeftX, yy);
+    ctx.lineTo(plotRightX, yy);
+  }
+  ctx.stroke();
+  ctx.restore();
 }
 
 function rgbaHex(col: string, a: number): string {
@@ -70,6 +137,7 @@ export function measureInsideLeftAxis(params: {
   badgePrices?: number[];
   levelBadges?: AxisLevelBadge[];
   maxTicks?: number;
+  fixedStep?: number;
 }): InsideAxisLayout {
   const {
     ctx,
@@ -82,6 +150,7 @@ export function measureInsideLeftAxis(params: {
     badgePrices,
     levelBadges,
     maxTicks = 7,
+    fixedStep,
   } = params;
 
   const topP = series.coordinateToPrice(10);
@@ -101,10 +170,11 @@ export function measureInsideLeftAxis(params: {
 
   const pMin = Math.min(topP, botP);
   const pMax = Math.max(topP, botP);
+  const safeStep = resolveSafeAxisStep(fixedStep, currentPrice ?? (pMin + pMax) / 2);
   const ticks =
     explicitLevels && explicitLevels.length > 0
       ? explicitLevels.filter((v) => Number.isFinite(v) && v >= pMin && v <= pMax)
-      : computeNicePriceTicks(pMin, pMax, maxTicks);
+      : computeNicePriceTicks(pMin, pMax, maxTicks, safeStep);
 
   ctx.save();
   ctx.font = '600 10px "JetBrains Mono", monospace';
@@ -161,6 +231,7 @@ export function drawInsideLeftAxis(params: {
   explicitLevels?: number[];
   levelBadges?: AxisLevelBadge[];
   maxTicks?: number;
+  fixedStep?: number;
 }): InsideAxisLayout {
   const {
     ctx,
@@ -174,6 +245,7 @@ export function drawInsideLeftAxis(params: {
     explicitLevels,
     levelBadges,
     maxTicks = 7,
+    fixedStep,
   } = params;
 
   const hoverPrice =
@@ -194,6 +266,7 @@ export function drawInsideLeftAxis(params: {
       levelBadges,
       badgePrices: levelBadges?.map((b) => b.price),
       maxTicks,
+      fixedStep,
     });
 
   ctx.save();
@@ -373,3 +446,170 @@ export function drawInsideLeftAxis(params: {
   ctx.restore();
   return layout;
 }
+
+export interface CanvasRectBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+export function drawCurrentPricePositionTag(params: {
+  ctx: CanvasRenderingContext2D;
+  yCur: number | null;
+  leftAnchorX: number;
+  plotRightX: number;
+  plotTopY: number;
+  plotHeight: number;
+  sideTag: string;
+  qtyText: string;
+  returnText: string;
+  compactReturnText: string;
+  netSide: 'LONG' | 'SHORT' | 'FLAT';
+  isProfit: boolean;
+  colors: InsideAxisColors;
+  occupiedBoxes?: CanvasRectBox[];
+  compact?: boolean;
+}): void {
+  const {
+    ctx,
+    yCur,
+    leftAnchorX,
+    plotRightX,
+    plotTopY,
+    plotHeight,
+    sideTag,
+    qtyText,
+    returnText,
+    compactReturnText,
+    netSide,
+    isProfit,
+    colors,
+    occupiedBoxes = [],
+    compact = false,
+  } = params;
+
+  if (yCur == null || !Number.isFinite(yCur)) return;
+  if (yCur < plotTopY + 1 || yCur > plotTopY + plotHeight - 1) return;
+
+  const rightMargin = compact ? 4 : 6;
+  const maxRightX = plotRightX - rightMargin;
+  const availW = maxRightX - leftAnchorX;
+  if (availW < 42) return;
+
+  const sideColor =
+    netSide === 'LONG' ? colors.up : netSide === 'SHORT' ? colors.down : '#f59e0b';
+  const retColor = isProfit ? colors.up : colors.down;
+
+  const bh = compact ? 16 : 18;
+  const minBy = plotTopY + 3;
+  const maxBy = Math.max(minBy, plotTopY + plotHeight - bh - 3);
+  const by = Math.round(clamp(yCur - bh / 2, minBy, maxBy));
+  const bx = Math.round(leftAnchorX);
+
+  const hitsObstacle = (w: number): boolean => {
+    if (bx + w > maxRightX) return true;
+    const x0 = bx - 2;
+    const x1 = bx + w + 2;
+    const y0 = by - 2;
+    const y1 = by + bh + 2;
+    return occupiedBoxes.some((b) => !(x1 < b.x0 || x0 > b.x1 || y1 < b.y0 || y0 > b.y1));
+  };
+
+  const sideFont = compact
+    ? '700 9px "JetBrains Mono", monospace'
+    : '700 10px "JetBrains Mono", monospace';
+  const retFont = compact
+    ? '700 9.5px "JetBrains Mono", monospace'
+    : '700 10px "JetBrains Mono", monospace';
+
+  ctx.save();
+
+  const padX = compact ? 6 : 7;
+  const divGap = compact ? 8 : 10;
+  const accentBarW = 3;
+
+  ctx.font = sideFont;
+  const leftLabel = `${sideTag} ${qtyText}`;
+  const leftW = Math.ceil(ctx.measureText(leftLabel).width);
+
+  ctx.font = retFont;
+  const retW = Math.ceil(ctx.measureText(returnText).width);
+  const compactRetW = Math.ceil(ctx.measureText(compactReturnText).width);
+
+  const fullW = accentBarW + padX + leftW + divGap + retW + padX;
+  const retOnlyW = accentBarW + padX + retW + padX;
+  const compactRetOnlyW = accentBarW + padX + compactRetW + padX;
+
+  const fullOverlaps = hitsObstacle(fullW);
+  const returnOnlyOverlaps = hitsObstacle(retOnlyW);
+
+  let mode: 'full' | 'return' | 'compactReturn' = 'full';
+  let totalW = fullW;
+  let rightLabel = returnText;
+
+  if (fullOverlaps) {
+    if (!returnOnlyOverlaps || retOnlyW <= availW) {
+      mode = 'return';
+      totalW = retOnlyW;
+      rightLabel = returnText;
+      if (returnOnlyOverlaps && compactRetOnlyW <= availW) {
+        mode = 'compactReturn';
+        totalW = compactRetOnlyW;
+        rightLabel = compactReturnText;
+      }
+    } else if (compactRetOnlyW <= availW) {
+      mode = 'compactReturn';
+      totalW = compactRetOnlyW;
+      rightLabel = compactReturnText;
+    } else {
+      ctx.restore();
+      return;
+    }
+  }
+
+  // Crisp single-elevation badge sitting directly on the left side of the current price line
+  ctx.beginPath();
+  ctx.roundRect(bx, by, totalW, bh, 3.5);
+  ctx.fillStyle = rgbaHex(colors.bg, 0.96);
+  ctx.fill();
+  ctx.strokeStyle = rgbaHex(retColor, 0.92);
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  // Left direction accent bar inside pill
+  ctx.beginPath();
+  ctx.roundRect(bx + 1, by + 1, accentBarW, bh - 2, [2.5, 0, 0, 2.5]);
+  ctx.fillStyle = sideColor;
+  ctx.fill();
+
+  const textMidY = by + bh / 2 + 0.5;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+
+  if (mode === 'full') {
+    const leftTextX = bx + accentBarW + padX;
+    ctx.font = sideFont;
+    ctx.fillStyle = colors.tx;
+    ctx.fillText(leftLabel, leftTextX, textMidY);
+
+    const divX = leftTextX + leftW + Math.floor(divGap / 2) + 0.5;
+    ctx.strokeStyle = rgbaHex(colors.line, 0.9);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(divX, by + 3.5);
+    ctx.lineTo(divX, by + bh - 3.5);
+    ctx.stroke();
+
+    ctx.font = retFont;
+    ctx.fillStyle = retColor;
+    ctx.fillText(rightLabel, leftTextX + leftW + divGap, textMidY);
+  } else {
+    ctx.font = retFont;
+    ctx.fillStyle = retColor;
+    ctx.fillText(rightLabel, bx + accentBarW + padX, textMidY);
+  }
+
+  ctx.restore();
+}
+

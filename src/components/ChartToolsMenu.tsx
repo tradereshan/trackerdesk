@@ -165,6 +165,8 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
     indVolume: false,
     // Chart
     chartTf: true,
+    chartTz: false,
+    chartYScale: true,
     chartStyle: false,
     chartLayout: false,
     chartView: false,
@@ -242,16 +244,21 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
   const overlayCount = [
     settings.ema,
     settings.ema9_200,
+    settings.showEmaRibbon,
     settings.showSMA,
     settings.showHMA,
+    settings.showKama,
     settings.showVWMA,
     settings.bbOn,
     settings.showVWAP,
     settings.showVwapBands,
+    settings.showAvwap,
     settings.showPSAR,
     settings.showPivots,
     settings.showIchi,
     settings.showST,
+    settings.showChandelier,
+    settings.showLinReg,
     settings.showKC,
     settings.showDC,
     settings.vpOn && !settings.cleanChart,
@@ -283,6 +290,12 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
           settings.smcOn,
           settings.rngOn,
           settings.projOn,
+          settings.autoFibOn,
+          settings.divergencesOn,
+          settings.forecastOverlayOn,
+          settings.chartRegimeHudOn,
+          settings.volAnalysisOn,
+          settings.pvDivOn,
           settings.sessionOn,
           settings.openingRangeOn,
         ].filter(Boolean).length) + refExtraCount;
@@ -454,7 +467,7 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
           ].filter(Boolean).length;
           const embAllOn = embCount > 0;
 
-          // Group 2: Levels, S/R & Market Structure
+          // Group 2: Levels, S/R, Quant & Market Structure
           const structFlags = [
             settings.keyLevelsOn !== false,
             !settings.cleanChart && settings.srOn,
@@ -463,6 +476,10 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
             !settings.cleanChart && settings.smcOn,
             !settings.cleanChart && settings.rngOn,
             !settings.cleanChart && settings.projOn,
+            !settings.cleanChart && settings.autoFibOn,
+            !settings.cleanChart && settings.divergencesOn,
+            !settings.cleanChart && settings.forecastOverlayOn,
+            !settings.cleanChart && settings.chartRegimeHudOn,
           ];
           const structCount = structFlags.filter(Boolean).length;
           const structAnyOn = structCount > 0;
@@ -495,9 +512,11 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
           ].filter(Boolean).length;
           const sessMacroAnyOn = sessMacroCount > 0;
 
-          // Group 6: Volume Profile & Live Order Flow
+          // Group 6: Volume Analysis, Profile & Live Order Flow
           const flowFlags = [
             !settings.cleanChart && settings.vpOn,
+            !settings.cleanChart && settings.volAnalysisOn,
+            !settings.cleanChart && settings.pvDivOn,
             ...(src === 'bn'
               ? [
                   !settings.cleanChart && settings.liveImbalanceOn,
@@ -589,6 +608,12 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                         vpOn: true,
                         rngOn: true,
                         projOn: true,
+                        autoFibOn: true,
+                        divergencesOn: true,
+                        forecastOverlayOn: true,
+                        chartRegimeHudOn: true,
+                        volAnalysisOn: true,
+                        pvDivOn: true,
                         sessionOn: true,
                         openingRangeOn: true,
                         sessionAxisOn: true,
@@ -611,6 +636,11 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                         srOn: true,
                         majorVolLevelsOn: true,
                         smcOn: true,
+                        autoFibOn: true,
+                        divergencesOn: true,
+                        pvDivOn: true,
+                        forecastOverlayOn: true,
+                        chartRegimeHudOn: true,
                         candleClusterOn: true,
                         lowerTfZoomOn: true,
                         higherTfCandleOn: true,
@@ -624,7 +654,7 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                     }
                     className="text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
                   >
-                    Price Action
+                    Quant Pro
                   </button>
                   <span className="text-slate-300 dark:text-slate-700">·</span>
                   <button
@@ -973,12 +1003,12 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
               </div>
             )}
 
-            {/* 2. Key S/R, Breakouts & Market Structure */}
+            {/* 2. Key S/R, Breakouts, Quant Analysis & Structure */}
             {renderAnaCard(
               'structure',
-              'Levels, S/R & Structure',
-              'BO1/BO2 Breakouts, Pivot S/R, Volatility, Swings & SMC',
-              `${structCount}/7`,
+              'Levels, S/R, Quant & Structure',
+              'BO1/BO2, Auto-Fib, Divergences, Forecast Cone & Live HUD',
+              `${structCount}/${structFlags.length}`,
               structAnyOn,
               (next) =>
                 onUpdateSettings({
@@ -990,6 +1020,10 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                   smcOn: next,
                   rngOn: next,
                   projOn: next,
+                  autoFibOn: next,
+                  divergencesOn: next,
+                  forecastOverlayOn: next,
+                  chartRegimeHudOn: next,
                 }),
               Layers,
               'text-emerald-500',
@@ -1013,6 +1047,10 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
 
                 {(
                   [
+                    ['forecastOverlayOn', 'AI Forecast Trajectory & ±1σ Cone (On Chart)', 'Projects 16-engine predicted trajectory, 1σ cone & T1/T2/SL levels onto chart.'],
+                    ['chartRegimeHudOn', 'Live Chart Technical Analysis HUD', 'Compact in-chart strip with 24-indicator consensus, ADX regime, 4× HTF & divergence alert.'],
+                    ['divergencesOn', 'RSI & MACD Divergences on Chart', 'Detects regular & hidden bullish/bearish pivot divergences directly on price bars.'],
+                    ['autoFibOn', 'Auto Fibonacci Retracement & Extensions', 'Dynamic swing High–Low 0.382 / 0.5 / 0.618 retracements & 1.272 / 1.618 targets.'],
                     ['srOn', 'Pivot Support & Resistance (S/R)', '7-bar fractal pivots clustered within ±0.4% (nearest 3 R & 3 S).'],
                     ['majorVolLevelsOn', 'Major Volatility & Breakout Levels', 'Latest & sharp-impulse untested levels (noise filtered).'],
                     ['swOn', 'Swing Highs / Lows (HH, HL, LH, LL)', 'Marks confirmed fractal swing pivots on price bars.'],
@@ -1721,19 +1759,21 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
               </div>
             )}
 
-            {/* 6. Volume Profile & Live Order Flow */}
+            {/* 6. Volume Analysis, Profile & Live Order Flow */}
             {renderAnaCard(
               'flow',
-              src === 'bn' ? 'Volume Profile & Live Order Flow' : 'Volume Profile (POC · VAH · VAL)',
+              src === 'bn' ? 'Volume Analysis, Profile & Flow' : 'Volume Analysis & Profile (HVN · POC)',
               src === 'bn'
-                ? 'Volume Profile, Orderbook Imbalance, Trades & Whales'
-                : 'Horizontal volume histogram with Value Area & Point of Control',
+                ? 'Climax/HVN Overlays, Volume Profile, Orderbook, Trades & Whales'
+                : 'Climax/Absorption markers, HVN/LVN shelves & POC histogram',
               `${flowCount}/${flowFlags.length}`,
               flowAnyOn,
               (next) =>
                 onUpdateSettings({
                   ...(next ? { cleanChart: false } : {}),
                   vpOn: next,
+                  volAnalysisOn: next,
+                  pvDivOn: next,
                   ...(src === 'bn'
                     ? {
                         liveImbalanceOn: next,
@@ -1745,6 +1785,38 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
               Flame,
               'text-orange-500',
               <div className="space-y-1.5 text-[11px]">
+                <label className="flex items-start gap-2 cursor-pointer py-0.5">
+                  <input
+                    type="checkbox"
+                    checked={!settings.cleanChart && !!settings.volAnalysisOn}
+                    onChange={(e) => onUpdateSettings({ cleanChart: false, volAnalysisOn: e.target.checked })}
+                    className="mt-0.5 accent-cyan-600"
+                  />
+                  <span>
+                    <span className="block font-medium text-slate-800 dark:text-slate-100">
+                      Volume Climax (RVOL ≥1.8×), Absorption &amp; HVN/LVN
+                    </span>
+                    <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                      Flags spike/absorption bars &amp; High/Low Volume liquidity shelves on chart.
+                    </span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-2 cursor-pointer py-0.5">
+                  <input
+                    type="checkbox"
+                    checked={!settings.cleanChart && !!settings.pvDivOn}
+                    onChange={(e) => onUpdateSettings({ cleanChart: false, pvDivOn: e.target.checked })}
+                    className="mt-0.5 accent-amber-500"
+                  />
+                  <span>
+                    <span className="block font-medium text-slate-800 dark:text-slate-100">
+                      Price–Volume Divergence Tracker (OBV / CVD / Exhaustion)
+                    </span>
+                    <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                      Spots accumulation/distribution divergences &amp; shrinking-volume exhaustion pivots on chart.
+                    </span>
+                  </span>
+                </label>
                 <label className="flex items-start gap-2 cursor-pointer py-0.5">
                   <input
                     type="checkbox"
@@ -1831,14 +1903,17 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
           const indGroupKeys = ['indPanes', 'indMovingAvgs', 'indBandsTrend', 'indVolume'];
           const allIndExpanded = isTabExpanded(indGroupKeys);
 
-          const maKeys = ['ema', 'ema9_200', 'showSMA', 'showHMA', 'showVWMA'] as const;
+          const maKeys = ['ema', 'ema9_200', 'showEmaRibbon', 'showSMA', 'showHMA', 'showKama', 'showVWMA'] as const;
           const maCount = maKeys.filter((k) => !!settings[k]).length;
 
           const bandKeys = [
             'bbOn',
             'showVWAP',
             'showVwapBands',
+            'showAvwap',
             'showST',
+            'showChandelier',
+            'showLinReg',
             'showPSAR',
             'showIchi',
             'showKC',
@@ -1849,7 +1924,13 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
 
           const volUnderlayOn = settings.volumeUnderlayOn !== false;
           const vpActive = !settings.cleanChart && settings.vpOn;
-          const volCount = (volUnderlayOn ? 1 : 0) + (vpActive ? 1 : 0);
+          const volAnaActive = !settings.cleanChart && !!settings.volAnalysisOn;
+          const pvDivActive = !settings.cleanChart && !!settings.pvDivOn;
+          const volCount =
+            (volUnderlayOn ? 1 : 0) +
+            (vpActive ? 1 : 0) +
+            (volAnaActive ? 1 : 0) +
+            (pvDivActive ? 1 : 0);
 
           const masterIndOn = activePanes.length > 0 || overlayCount > 0 || volUnderlayOn;
 
@@ -1859,19 +1940,26 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
               pane: 'none',
               ema: false,
               ema9_200: false,
+              showEmaRibbon: false,
               showSMA: false,
               showHMA: false,
+              showKama: false,
               showVWMA: false,
               bbOn: false,
               showVWAP: false,
               showVwapBands: false,
+              showAvwap: false,
               showPSAR: false,
               showPivots: false,
               showIchi: false,
               showST: false,
+              showChandelier: false,
+              showLinReg: false,
               showKC: false,
               showDC: false,
               vpOn: false,
+              volAnalysisOn: false,
+              pvDivOn: false,
               volumeUnderlayOn: false,
             });
 
@@ -2088,8 +2176,8 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
               {renderGroupCard(
                 'indMovingAvgs',
                 'Moving Averages',
-                'EMA 20/50, EMA 9/200, SMA Ribbon, Hull MA & VWMA',
-                `${maCount}/5`,
+                'EMA Ribbon, SMA Ribbon, Kaufman KAMA, Hull MA & VWMA',
+                `${maCount}/${maKeys.length}`,
                 maCount > 0,
                 TrendingUp,
                 'text-emerald-500',
@@ -2097,8 +2185,10 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                   {[
                     ['ema', 'EMA 20 & 50'],
                     ['ema9_200', 'EMA 9 & 200'],
+                    ['showEmaRibbon', 'EMA Ribbon (21/55/100/200)'],
                     ['showSMA', 'SMA 20 / 50 / 200'],
                     ['showHMA', 'Hull MA (20)'],
+                    ['showKama', 'Kaufman KAMA (10)'],
                     ['showVWMA', 'VWMA (20)'],
                   ].map(([key, label]) => (
                     <label key={key} className="flex items-center gap-1.5 cursor-pointer py-0.5">
@@ -2108,7 +2198,7 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                         onChange={(e) => onUpdateSettings({ [key]: e.target.checked })}
                         className="accent-blue-600"
                       />
-                      <span className="text-slate-700 dark:text-slate-200">{label}</span>
+                      <span className="text-slate-700 dark:text-slate-200 truncate">{label}</span>
                     </label>
                   ))}
                 </div>,
@@ -2118,7 +2208,15 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                     onUpdateSettings(
                       next
                         ? { ema: true, ema9_200: true }
-                        : { ema: false, ema9_200: false, showSMA: false, showHMA: false, showVWMA: false }
+                        : {
+                            ema: false,
+                            ema9_200: false,
+                            showEmaRibbon: false,
+                            showSMA: false,
+                            showHMA: false,
+                            showKama: false,
+                            showVWMA: false,
+                          }
                     ),
                 }
               )}
@@ -2127,8 +2225,8 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
               {renderGroupCard(
                 'indBandsTrend',
                 'Bands, VWAP & Trend Overlays',
-                'Bollinger, VWAP, Supertrend, Ichimoku, Keltner & Pivots',
-                `${bandCount}/9`,
+                'Bollinger, VWAP, Supertrend, Chandelier, LinReg & Pivots',
+                `${bandCount}/${bandKeys.length}`,
                 bandCount > 0,
                 Waves,
                 'text-violet-500',
@@ -2137,7 +2235,10 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                     ['bbOn', 'Bollinger (20,2)'],
                     ['showVWAP', 'VWAP (IST day)'],
                     ['showVwapBands', 'VWAP ±1σ Bands'],
+                    ['showAvwap', 'Anchored VWAP (Swing)'],
                     ['showST', 'Supertrend (10,3)'],
+                    ['showChandelier', 'Chandelier Exit (22,3)'],
+                    ['showLinReg', 'LinReg Channel (50,2σ)'],
                     ['showPSAR', 'Parabolic SAR'],
                     ['showIchi', 'Ichimoku Cloud'],
                     ['showKC', 'Keltner Channels'],
@@ -2151,7 +2252,7 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                         onChange={(e) => onUpdateSettings({ [key]: e.target.checked })}
                         className="accent-blue-600"
                       />
-                      <span className="text-slate-700 dark:text-slate-200">{label}</span>
+                      <span className="text-slate-700 dark:text-slate-200 truncate">{label}</span>
                     </label>
                   ))}
                 </div>,
@@ -2165,7 +2266,10 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                             bbOn: false,
                             showVWAP: false,
                             showVwapBands: false,
+                            showAvwap: false,
                             showST: false,
+                            showChandelier: false,
+                            showLinReg: false,
                             showPSAR: false,
                             showIchi: false,
                             showKC: false,
@@ -2176,12 +2280,12 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                 }
               )}
 
-              {/* 4. Volume Underlay & Volume Profile */}
+              {/* 4. Volume Underlay, Spikes & Volume Profile */}
               {renderGroupCard(
                 'indVolume',
-                'Volume Underlay & Profile',
-                'Bottom 10% volume bars & POC / VAH / VAL histogram',
-                `${volCount}/2`,
+                'Volume Underlay, Spikes & Profile',
+                'Bottom volume, RVOL climax/HVN, Price-Vol Div & POC histogram',
+                `${volCount}/4`,
                 volCount > 0,
                 BarChart2,
                 'text-amber-500',
@@ -2197,6 +2301,52 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                       <span>Bottom Volume Underlay</span>
                     </label>
                     <span className="text-[10px] font-mono text-slate-400">10% bottom</span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex items-center gap-1.5 cursor-pointer text-[11px] font-medium text-slate-800 dark:text-slate-100">
+                      <input
+                        type="checkbox"
+                        checked={volAnaActive}
+                        onChange={(e) =>
+                          onUpdateSettings({
+                            volAnalysisOn: e.target.checked,
+                            ...(e.target.checked ? { cleanChart: false } : {}),
+                          })
+                        }
+                        className="accent-cyan-600"
+                      />
+                      <span>Vol Climax, Absorption &amp; HVN/LVN</span>
+                    </label>
+                    <span className="text-[10px] font-mono text-slate-400">≥1.8× RVOL</span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex items-center gap-1.5 cursor-pointer text-[11px] font-medium text-slate-800 dark:text-slate-100">
+                      <input
+                        type="checkbox"
+                        checked={pvDivActive}
+                        onChange={(e) =>
+                          onUpdateSettings({
+                            pvDivOn: e.target.checked,
+                            ...(e.target.checked ? { cleanChart: false } : {}),
+                          })
+                        }
+                        className="accent-amber-500"
+                      />
+                      <span>Price–Volume Divergence Overlay</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => togglePaneId('pvdiv')}
+                      className={`text-[10px] font-mono px-1.5 py-0.2 rounded border cursor-pointer ${
+                        activePanes.includes('pvdiv')
+                          ? 'border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-400 font-semibold'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:border-amber-400'
+                      }`}
+                    >
+                      {activePanes.includes('pvdiv') ? 'Pane ON' : '+Pane'}
+                    </button>
                   </div>
 
                   <div className="flex items-center justify-between gap-2">
@@ -2276,6 +2426,7 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
           const chartGroupKeys = [
             'chartTf',
             'chartTz',
+            'chartYScale',
             'chartStyle',
             'chartLayout',
             'chartView',
@@ -2431,6 +2582,249 @@ export const ChartToolsMenu: React.FC<ChartToolsMenuProps> = ({
                   })}
                 </div>
               )}
+
+              {/* 2B. Vertical Scale, Grid Step & Candle Proportion */}
+              {(() => {
+                const refPx = liveClose > 0 ? liveClose : 1000;
+                const stepPresets =
+                  refPx >= 10000
+                    ? [100, 500, 1000, 5000, 10000]
+                    : refPx >= 500
+                      ? [10, 25, 50, 100, 500]
+                      : refPx >= 20
+                        ? [0.5, 1, 2, 5, 10]
+                        : [0.01, 0.05, 0.1, 0.5, 1];
+                const spanPresets =
+                  refPx >= 10000
+                    ? [1000, 2500, 5000, 10000, 25000]
+                    : refPx >= 500
+                      ? [100, 250, 500, 1000, 2500]
+                      : refPx >= 20
+                        ? [5, 10, 25, 50, 100]
+                        : [0.1, 0.25, 0.5, 1, 5];
+
+                const fmtNum = (n: number) =>
+                  n >= 1000 ? n.toLocaleString('en-US') : String(n);
+
+                const activeStep = Number(settings.yAxisStep || 0);
+                const activeSpan = Number(settings.yAxisSpan || 0);
+                const yMode = settings.yAxisMode === 'log' ? 'log' : 'linear';
+                const gridAligned = settings.yAxisGridOn !== false;
+                const yCustomActive = yMode === 'log' || activeStep > 0 || activeSpan > 0;
+                const badgeText =
+                  activeStep > 0
+                    ? `Step ${fmtNum(activeStep)}`
+                    : activeSpan > 0
+                      ? `Span ${fmtNum(activeSpan)}`
+                      : yMode === 'log'
+                        ? 'Log'
+                        : 'Auto';
+
+                return renderGroupCard(
+                  'chartYScale',
+                  'Vertical Scale & Grid Step',
+                  'Match gridlines to exact price steps (e.g. 100 / 1,000 / 10,000) & lock height',
+                  badgeText,
+                  yCustomActive,
+                  TrendingUp,
+                  'text-indigo-500',
+                  <div className="space-y-2.5 text-[11px]">
+                    {/* Scale Mode: Linear vs Log */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-medium text-slate-600 dark:text-slate-300">
+                        Price Scale Mode
+                      </span>
+                      <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden font-mono text-[10.5px]">
+                        <button
+                          type="button"
+                          onClick={() => onUpdateSettings({ yAxisMode: 'linear' })}
+                          className={`px-2.5 py-0.5 font-semibold cursor-pointer transition-colors ${
+                            yMode === 'linear'
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          Linear ($)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateSettings({ yAxisMode: 'log' })}
+                          className={`px-2.5 py-0.5 font-semibold cursor-pointer transition-colors ${
+                            yMode === 'log'
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          Log (%)
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Exact Price Grid Step */}
+                    <div className="space-y-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] font-medium text-slate-600 dark:text-slate-300">
+                          Axis &amp; Grid Step Interval
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400">
+                          {activeStep > 0 ? `Every ${fmtNum(activeStep)}` : 'Auto ticks'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onUpdateSettings({ yAxisStep: 0 })}
+                          className={`py-1 rounded-md border font-mono text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                            activeStep <= 0
+                              ? 'border-blue-500 bg-blue-600 text-white'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          Auto
+                        </button>
+                        {stepPresets.map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => onUpdateSettings({ yAxisStep: st })}
+                            className={`py-1 rounded-md border font-mono text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                              activeStep === st
+                                ? 'border-blue-500 bg-blue-600 text-white'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            {fmtNum(st)}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] text-slate-400 shrink-0">Custom Step</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={activeStep > 0 ? activeStep : ''}
+                          placeholder="Auto"
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            onUpdateSettings({
+                              yAxisStep: Number.isFinite(val) && val > 0 ? val : 0,
+                            });
+                          }}
+                          className="w-full px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[11px]"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Fixed Visible Height Span Lock */}
+                    <div className="space-y-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] font-medium text-slate-600 dark:text-slate-300">
+                          Visible Vertical Range Lock
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400">
+                          {activeSpan > 0 ? `Min ${fmtNum(activeSpan)} span` : 'Auto Fit'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onUpdateSettings({ yAxisSpan: 0 })}
+                          className={`py-1 rounded-md border font-mono text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                            activeSpan <= 0
+                              ? 'border-blue-500 bg-blue-600 text-white'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          Auto Fit
+                        </button>
+                        {spanPresets.map((sp) => (
+                          <button
+                            key={sp}
+                            type="button"
+                            onClick={() => onUpdateSettings({ yAxisSpan: sp })}
+                            className={`py-1 rounded-md border font-mono text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                              activeSpan === sp
+                                ? 'border-blue-500 bg-blue-600 text-white'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            {fmtNum(sp)}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] text-slate-400 shrink-0">Min Height</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={activeSpan > 0 ? activeSpan : ''}
+                          placeholder="Auto"
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            onUpdateSettings({
+                              yAxisSpan: Number.isFinite(val) && val > 0 ? val : 0,
+                            });
+                          }}
+                          className="w-full px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[11px]"
+                        />
+                        {activeSpan > 0 && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateSettings({ yAxisSpan: Number((activeSpan * 0.75).toPrecision(4)) })
+                              }
+                              title="Tighten vertical range (taller candles)"
+                              className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-mono text-[10px] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                            >
+                              -25%
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateSettings({ yAxisSpan: Number((activeSpan * 1.5).toPrecision(4)) })
+                              }
+                              title="Widen vertical range (more headroom)"
+                              className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-mono text-[10px] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                            >
+                              +50%
+                            </button>
+                          </>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                        Locks minimum visible price height so small candles don&apos;t stretch taller than large ones.
+                      </p>
+                    </div>
+
+                    {/* Aligned Horizontal Gridlines Toggle */}
+                    <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span className="font-medium text-slate-700 dark:text-slate-200">
+                          Sync horizontal gridlines to axis steps
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={gridAligned}
+                          onChange={(e) => onUpdateSettings({ yAxisGridOn: e.target.checked })}
+                          className="accent-blue-600"
+                        />
+                      </label>
+                    </div>
+                  </div>,
+                  {
+                    enabled: yCustomActive,
+                    onToggle: (next) =>
+                      onUpdateSettings(
+                        next
+                          ? { yAxisStep: stepPresets[2] || 1000, yAxisGridOn: true }
+                          : { yAxisMode: 'linear', yAxisStep: 0, yAxisSpan: 0 }
+                      ),
+                  }
+                );
+              })()}
 
               {/* 3. Chart Style */}
               {renderGroupCard(

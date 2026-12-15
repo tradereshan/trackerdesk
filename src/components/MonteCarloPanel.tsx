@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useAppData } from '../contexts/AppDataContext';
+import { LAST_BACKTEST_STORAGE_KEY, LastBacktestSnapshot } from '../utils/backtestEngine';
+import { readStorageJson } from '../utils/format';
 
 interface MonteCarloResult {
   p10Path: number[];
@@ -102,7 +104,10 @@ function runMonteCarlo(params: {
   };
 }
 
-export const MonteCarloPanel: React.FC<{ onToast?: (msg: string) => void }> = ({ onToast }) => {
+export const MonteCarloPanel: React.FC<{
+  initialBacktest?: LastBacktestSnapshot | null;
+  onToast?: (msg: string) => void;
+}> = ({ initialBacktest, onToast }) => {
   const { simTrades, simStartingCapitalUsd } = useAppData();
   const [startCap, setStartCap] = useState(String(Math.round(simStartingCapitalUsd || 10000)));
   const [winRate, setWinRate] = useState('52');
@@ -111,6 +116,33 @@ export const MonteCarloPanel: React.FC<{ onToast?: (msg: string) => void }> = ({
   const [numTrades, setNumTrades] = useState('120');
   const [numSims, setNumSims] = useState('500');
   const [seed, setSeed] = useState(42);
+  const [sourceNote, setSourceNote] = useState<string | null>(null);
+
+  const applyBacktestSnapshot = (snap: LastBacktestSnapshot, silent = false) => {
+    setStartCap(String(Math.max(100, Math.round(snap.initialCapital))));
+    setWinRate(String(Math.max(5, Math.min(95, snap.winRatePct)).toFixed(1)));
+    setRr(String(Math.max(0.2, Math.min(15, snap.rewardToRisk)).toFixed(2)));
+    setNumTrades(String(Math.max(30, Math.min(400, snap.totalTrades || 120))));
+    setSourceNote(`${snap.strategyName} · ${snap.symbol} (${snap.tf})`);
+    if (!silent) {
+      onToast?.(`Loaded "${snap.strategyName}" (${snap.winRatePct}% win · ${snap.rewardToRisk}R) into Monte Carlo.`);
+    }
+  };
+
+  useEffect(() => {
+    if (initialBacktest) {
+      applyBacktestSnapshot(initialBacktest, true);
+    }
+  }, [initialBacktest]);
+
+  const importLastBacktest = () => {
+    const snap = initialBacktest || readStorageJson<LastBacktestSnapshot | null>(LAST_BACKTEST_STORAGE_KEY, null);
+    if (!snap || !snap.totalTrades) {
+      onToast?.('Run a Strategy Backtest first to import its empirical win rate & R:R.');
+      return;
+    }
+    applyBacktestSnapshot(snap, false);
+  };
 
   const importSimStats = () => {
     const closed = simTrades.filter((t) => t.status === 'CLOSED');
@@ -129,6 +161,7 @@ export const MonteCarloPanel: React.FC<{ onToast?: (msg: string) => void }> = ({
     setStartCap(String(Math.round(simStartingCapitalUsd || 10000)));
     setWinRate(wr.toFixed(1));
     setRr(Math.max(0.2, Math.min(10, ratio)).toFixed(2));
+    setSourceNote(`Paper Simulator (${closed.length} trades)`);
     onToast?.(`Imported stats from ${closed.length} closed simulator trades.`);
   };
 
@@ -178,9 +211,21 @@ export const MonteCarloPanel: React.FC<{ onToast?: (msg: string) => void }> = ({
             </h2>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               Simulate 500–1,000 randomized equity curves to stress-test sequence risk before sizing up.
+              {sourceNote && (
+                <span className="ml-2 font-mono text-blue-600 dark:text-blue-400">
+                  · Loaded: {sourceNote}
+                </span>
+              )}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={importLastBacktest}
+              className="px-2.5 py-1.5 rounded-lg border border-violet-500/40 text-xs font-medium text-violet-700 dark:text-violet-300 hover:bg-violet-500/10 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Import Last Backtest
+            </button>
             <button
               type="button"
               onClick={importSimStats}

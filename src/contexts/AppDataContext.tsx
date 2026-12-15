@@ -19,6 +19,7 @@ import {
 } from '../types';
 import { isCryptoHolding, isCryptoSimTrade } from '../services/googleSheetsSync';
 import { readStorageJson, writeStorageJson } from '../utils/format';
+import { normalizeAlarmSymbol } from '../utils/alertDedupe';
 
 const LS_PORTFOLIO_KEY = 'cd-portfolio-v1';
 const LS_SIM_KEY = 'cd-sim-state-v1';
@@ -729,7 +730,36 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       active: true,
       createdAtMs: Date.now(),
     };
+    const normSym = normalizeAlarmSymbol(symbol) || symbol;
+    const tfKey = kind === 'PRICE' ? '' : input.tf || '1h';
     setSimAlerts((prev) => {
+      const existingIdx = prev.findIndex((a) => {
+        const aNorm = normalizeAlarmSymbol(a.symbol) || a.symbol.toUpperCase();
+        const aKind = a.conditionKind || 'PRICE';
+        const aTf = aKind === 'PRICE' ? '' : a.tf || '1h';
+        return aNorm === normSym && aKind === kind && a.direction === input.direction && aTf === tfKey;
+      });
+      if (existingIdx !== -1) {
+        const existing = prev[existingIdx];
+        const updated: SimPriceAlert = {
+          ...existing,
+          symbol,
+          source: input.source,
+          targetPrice,
+          direction: input.direction,
+          conditionKind: kind,
+          tf: input.tf,
+          threshold: item.threshold,
+          label: item.label ?? existing.label,
+          sound: item.sound,
+          active: true,
+          triggeredAtMs: undefined,
+          createdAtMs: Date.now(),
+        };
+        const next = [updated, ...prev.filter((_, i) => i !== existingIdx)];
+        writeLocalSimAlerts(next);
+        return next;
+      }
       const next = [item, ...prev];
       writeLocalSimAlerts(next);
       return next;
@@ -1004,13 +1034,22 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBound
             <p className="text-xs text-slate-600 dark:text-slate-300 font-mono break-words">
               {this.state.message}
             </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="px-3.5 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 cursor-pointer"
-            >
-              Reload workspace
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => this.setState({ hasError: false, message: '' })}
+                className="px-3.5 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 cursor-pointer"
+              >
+                Try again
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Reload workspace
+              </button>
+            </div>
           </div>
         </div>
       );

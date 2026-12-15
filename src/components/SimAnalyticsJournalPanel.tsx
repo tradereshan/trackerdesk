@@ -1,12 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { Award, Edit3 } from 'lucide-react';
+import { Award, CalendarDays, Edit3 } from 'lucide-react';
 import { SimTradeItem } from '../types';
-import { computeSimJournalStats } from '../utils/simAnalytics';
+import {
+  DailyPnlSummary,
+  computeDailyPnlSummary,
+  computeSimJournalStats,
+} from '../utils/simAnalytics';
 
 interface SimAnalyticsJournalPanelProps {
   closedTrades: SimTradeItem[];
   startingCapitalUsd: number;
   currentEquityUsd: number;
+  dailyPnl?: DailyPnlSummary;
   onUpdateTradeNote: (id: string, note: string) => Promise<void>;
   onToast?: (msg: string) => void;
 }
@@ -19,16 +24,35 @@ function fmtUsd(v: number): string {
   })}`;
 }
 
+function fmtSignedUsd(v: number): string {
+  const sign = v > 0 ? '+' : v < 0 ? '-' : '';
+  return `${sign}$${Math.abs(v).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
 export const SimAnalyticsJournalPanel: React.FC<SimAnalyticsJournalPanelProps> = ({
   closedTrades,
   startingCapitalUsd,
   currentEquityUsd,
+  dailyPnl: dailyPnlProp,
   onUpdateTradeNote,
   onToast,
 }) => {
   const stats = useMemo(
     () => computeSimJournalStats(closedTrades, startingCapitalUsd, currentEquityUsd),
     [closedTrades, startingCapitalUsd, currentEquityUsd]
+  );
+
+  const dailyPnl = useMemo(
+    () =>
+      dailyPnlProp ??
+      computeDailyPnlSummary({
+        trades: closedTrades,
+        startingCapitalUsd,
+      }),
+    [dailyPnlProp, closedTrades, startingCapitalUsd]
   );
 
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
@@ -144,6 +168,167 @@ export const SimAnalyticsJournalPanel: React.FC<SimAnalyticsJournalPanelProps> =
           </div>
           <div className="text-[10px] text-slate-400">Cumulative paper fees</div>
         </div>
+      </div>
+
+      {/* Daily P&L Tracker (IST) */}
+      <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CalendarDays className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+              Daily P&amp;L Tracker (IST)
+            </h3>
+          </div>
+          <div className="text-[11px] font-mono tabular-nums text-slate-500">
+            {dailyPnl.greenDays}G / {dailyPnl.redDays}R days
+            {dailyPnl.winStreakDays > 0 ? ` · ${dailyPnl.winStreakDays}d green streak` : ''}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 font-mono tabular-nums text-xs">
+          <div className="rounded-md border border-slate-200/80 dark:border-slate-800 p-2">
+            <div className="text-[10px] text-slate-400">Today Net P&amp;L</div>
+            <div
+              className={`font-bold mt-0.5 ${
+                dailyPnl.todayNetPnlUsd >= 0
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {fmtSignedUsd(dailyPnl.todayNetPnlUsd)}
+            </div>
+            <div className="text-[10px] text-slate-400">
+              {dailyPnl.todayReturnPct >= 0 ? '+' : ''}
+              {dailyPnl.todayReturnPct.toFixed(2)}% day
+            </div>
+          </div>
+
+          <div className="rounded-md border border-slate-200/80 dark:border-slate-800 p-2">
+            <div className="text-[10px] text-slate-400">Realized Today</div>
+            <div
+              className={`font-bold mt-0.5 ${
+                dailyPnl.todayRealizedUsd >= 0
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {fmtSignedUsd(dailyPnl.todayRealizedUsd)}
+            </div>
+            <div className="text-[10px] text-slate-400">
+              {dailyPnl.todayClosedCount} closed · {dailyPnl.todayWins}W/{dailyPnl.todayLosses}L
+            </div>
+          </div>
+
+          <div className="rounded-md border border-slate-200/80 dark:border-slate-800 p-2">
+            <div className="text-[10px] text-slate-400">Open Net (After Fees)</div>
+            <div
+              className={`font-bold mt-0.5 ${
+                dailyPnl.todayOpenNetUsd >= 0
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {fmtSignedUsd(dailyPnl.todayOpenNetUsd)}
+            </div>
+            <div className="text-[10px] text-slate-400">{dailyPnl.todayOpenCount} open</div>
+          </div>
+
+          <div className="rounded-md border border-slate-200/80 dark:border-slate-800 p-2">
+            <div className="text-[10px] text-slate-400">Fees Today</div>
+            <div className="font-bold text-slate-700 dark:text-slate-200 mt-0.5">
+              {dailyPnl.todayFeesUsd > 0 ? `-${fmtUsd(dailyPnl.todayFeesUsd)}` : '$0.00'}
+            </div>
+            <div className="text-[10px] text-slate-400">Closed + est. open</div>
+          </div>
+
+          <div className="rounded-md border border-slate-200/80 dark:border-slate-800 p-2">
+            <div className="text-[10px] text-slate-400">Best Day</div>
+            <div className="font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+              {fmtSignedUsd(dailyPnl.bestDayUsd)}
+            </div>
+            <div className="text-[10px] text-slate-400">Closed session peak</div>
+          </div>
+
+          <div className="rounded-md border border-slate-200/80 dark:border-slate-800 p-2">
+            <div className="text-[10px] text-slate-400">Worst Day</div>
+            <div className="font-bold text-rose-600 dark:text-rose-400 mt-0.5">
+              {fmtSignedUsd(dailyPnl.worstDayUsd)}
+            </div>
+            <div className="text-[10px] text-slate-400">Max daily loss</div>
+          </div>
+        </div>
+
+        {dailyPnl.dailyRows.length > 0 ? (
+          <div className="overflow-x-auto max-h-52 overflow-y-auto border border-slate-100 dark:border-slate-800 rounded-lg">
+            <table className="w-full text-xs font-mono tabular-nums">
+              <thead className="bg-slate-50 dark:bg-slate-900 text-slate-500 border-b border-slate-200 dark:border-slate-800 sticky top-0">
+                <tr>
+                  <th className="py-1.5 px-2.5 text-left">Date (IST)</th>
+                  <th className="py-1.5 px-2.5 text-right">Closed</th>
+                  <th className="py-1.5 px-2.5 text-right">W / L</th>
+                  <th className="py-1.5 px-2.5 text-left">Instruments</th>
+                  <th className="py-1.5 px-2.5 text-right">Fees</th>
+                  <th className="py-1.5 px-2.5 text-right">Realized P&amp;L</th>
+                  <th className="py-1.5 px-2.5 text-right">Day %</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {dailyPnl.dailyRows.map((row) => (
+                  <tr
+                    key={row.dateKey}
+                    className={
+                      row.isToday
+                        ? 'bg-blue-50/40 dark:bg-blue-950/20'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-900/50'
+                    }
+                  >
+                    <td className="py-1.5 px-2.5 font-semibold text-slate-800 dark:text-slate-100">
+                      {row.label}
+                    </td>
+                    <td className="py-1.5 px-2.5 text-right text-slate-600 dark:text-slate-300">
+                      {row.closedCount}
+                    </td>
+                    <td className="py-1.5 px-2.5 text-right text-slate-600 dark:text-slate-300">
+                      {row.wins}/{row.losses}
+                    </td>
+                    <td className="py-1.5 px-2.5 text-slate-500 dark:text-slate-400 truncate max-w-[160px]">
+                      {row.symbols.slice(0, 3).join(', ')}
+                      {row.symbols.length > 3 ? ` +${row.symbols.length - 3}` : ''}
+                    </td>
+                    <td className="py-1.5 px-2.5 text-right text-slate-500 dark:text-slate-400">
+                      {row.feesUsd > 0 ? `-${fmtUsd(row.feesUsd)}` : '$0.00'}
+                    </td>
+                    <td
+                      className={`py-1.5 px-2.5 text-right font-bold ${
+                        row.realizedPnlUsd >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {fmtSignedUsd(row.realizedPnlUsd)}
+                    </td>
+                    <td
+                      className={`py-1.5 px-2.5 text-right font-semibold ${
+                        row.dayReturnPct >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {row.dayReturnPct >= 0 ? '+' : ''}
+                      {row.dayReturnPct.toFixed(2)}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="rounded-lg border border-dashed border-slate-200 dark:border-slate-800 py-3 text-center text-[11px] font-mono text-slate-400">
+            {dailyPnl.todayOpenCount > 0
+              ? `Live open positions today: ${fmtSignedUsd(dailyPnl.todayOpenNetUsd)} net of fees. Close a trade to log a settled daily session.`
+              : 'No closed or open trades recorded yet for daily P&L logging.'}
+          </div>
+        )}
       </div>
 
       {/* Equity Curve */}

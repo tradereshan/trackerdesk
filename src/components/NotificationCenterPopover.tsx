@@ -12,6 +12,12 @@ import {
 } from 'lucide-react';
 import { MacroSignal, SimPriceAlert, SymbolSource, UnifiedNotification } from '../types';
 import { istStamp } from '../utils/format';
+import {
+  filterRecentNotifications,
+  getAlertTone,
+  getMacroSignalAlarmKey,
+  getNotificationAlarmKey,
+} from '../utils/alertDedupe';
 
 interface NotificationCenterPopoverProps {
   open: boolean;
@@ -48,11 +54,44 @@ export const NotificationCenterPopover: React.FC<NotificationCenterPopoverProps>
 }) => {
   const [tab, setTab] = useState<'all' | 'macro' | 'activity' | 'armed'>('all');
 
-  const activeArmed = useMemo(() => armedAlerts.filter((a) => a.active), [armedAlerts]);
-  const unreadCount = useMemo(
-    () => notifications.filter((n) => !n.read).length,
+  const recentNotifications = useMemo(
+    () => filterRecentNotifications(notifications),
     [notifications]
   );
+
+  const sortedMacroSignals = useMemo(
+    () => [...macroSignals].sort((a, b) => (b.atMs || 0) - (a.atMs || 0)),
+    [macroSignals]
+  );
+
+  const sortedArmedAlerts = useMemo(
+    () =>
+      [...armedAlerts].sort(
+        (a, b) =>
+          Math.max(b.triggeredAtMs || 0, b.createdAtMs || 0) -
+          Math.max(a.triggeredAtMs || 0, a.createdAtMs || 0)
+      ),
+    [armedAlerts]
+  );
+
+  const activeArmed = useMemo(
+    () => sortedArmedAlerts.filter((a) => a.active),
+    [sortedArmedAlerts]
+  );
+  const unreadCount = useMemo(
+    () => recentNotifications.filter((n) => !n.read).length,
+    [recentNotifications]
+  );
+
+  const macroAlarmKeys = useMemo(
+    () => new Set(sortedMacroSignals.map((s) => getMacroSignalAlarmKey(s))),
+    [sortedMacroSignals]
+  );
+
+  const visibleNotifications = useMemo(() => {
+    if (tab !== 'all' || sortedMacroSignals.length === 0) return recentNotifications;
+    return recentNotifications.filter((n) => !macroAlarmKeys.has(getNotificationAlarmKey(n)));
+  }, [tab, recentNotifications, sortedMacroSignals.length, macroAlarmKeys]);
 
   if (!open) return null;
 
@@ -123,7 +162,7 @@ export const NotificationCenterPopover: React.FC<NotificationCenterPopoverProps>
               [
                 { id: 'all', label: 'All' },
                 { id: 'macro', label: `Macro (${macroSignals.length})` },
-                { id: 'activity', label: `Log (${notifications.length})` },
+                { id: 'activity', label: `Log (${recentNotifications.length})` },
                 { id: 'armed', label: `Armed (${activeArmed.length})` },
               ] as const
             ).map((t) => (
@@ -153,7 +192,7 @@ export const NotificationCenterPopover: React.FC<NotificationCenterPopoverProps>
                 <span>Read all</span>
               </button>
             )}
-            {notifications.length > 0 && (
+            {recentNotifications.length > 0 && (
               <button
                 type="button"
                 onClick={onClearHistory}
@@ -163,16 +202,19 @@ export const NotificationCenterPopover: React.FC<NotificationCenterPopoverProps>
               </button>
             )}
           </div>
+          <div className="w-full text-[10px] font-mono text-slate-400">
+            2d max · Focus: India, Crypto (Top 10 + ZEC), Gold/XAUT, Silver, Crude, DXY &amp; Key FX
+          </div>
         </div>
 
         {/* Scrollable Content */}
         <div className="overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
           {/* Active Macro Signals */}
-          {showMacro && macroSignals.length > 0 && (
+          {showMacro && sortedMacroSignals.length > 0 && (
             <div className="p-3 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Live Macro Radar ({macroSignals.length})
+                  Live Macro Radar ({sortedMacroSignals.length})
                 </span>
                 <button
                   type="button"
@@ -186,17 +228,31 @@ export const NotificationCenterPopover: React.FC<NotificationCenterPopoverProps>
                 </button>
               </div>
               <div className="space-y-1.5">
-                {macroSignals.map((sig, idx) => (
+                {sortedMacroSignals.map((sig, idx) => (
                   <div
                     key={`${sig.kind}-${sig.title}-${idx}`}
-                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-2 space-y-0.5"
+                    className={`rounded-lg border p-2 space-y-0.5 ${
+                      sig.kind === 'opportunity'
+                        ? 'border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/20'
+                        : sig.kind === 'warning'
+                          ? 'border-rose-200/80 dark:border-rose-900/50 bg-rose-50/40 dark:bg-rose-950/20'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50'
+                    }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      <span
+                        className={`font-semibold ${
+                          sig.kind === 'opportunity'
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : sig.kind === 'warning'
+                              ? 'text-rose-700 dark:text-rose-300'
+                              : 'text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
                         {sig.title}
                       </span>
                       <span
-                        className={`font-mono text-[10px] font-semibold ${
+                        className={`font-mono text-[10px] font-semibold shrink-0 ${
                           sig.kind === 'warning'
                             ? 'text-rose-600 dark:text-rose-400'
                             : sig.kind === 'opportunity'
@@ -204,7 +260,7 @@ export const NotificationCenterPopover: React.FC<NotificationCenterPopoverProps>
                               : 'text-amber-600 dark:text-amber-400'
                         }`}
                       >
-                        {sig.kind}
+                        {sig.atMs ? istStamp(sig.atMs) : sig.kind}
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
@@ -224,44 +280,61 @@ export const NotificationCenterPopover: React.FC<NotificationCenterPopoverProps>
                   Recent Triggers &amp; Fills
                 </div>
               )}
-              {notifications.length === 0 ? (
+              {visibleNotifications.length === 0 ? (
                 <div className="py-6 text-center text-[11px] text-slate-400 font-mono">
-                  No recent triggers yet. Price alerts, breakouts, and trade fills will log here.
+                  {recentNotifications.length > 0 && tab === 'all'
+                    ? 'All active alerts are shown in Live Macro Radar above.'
+                    : 'No alerts in the last 2 days for your India, Crypto & Gold focus list.'}
                 </div>
               ) : (
                 <div className="space-y-1">
-                  {notifications.map((n) => (
-                    <div
-                      key={n.id}
-                      className={`rounded-lg border px-2.5 py-2 flex items-start justify-between gap-2 ${
-                        n.read
-                          ? 'border-slate-100 dark:border-slate-800/70'
-                          : 'border-blue-200 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20'
-                      }`}
-                    >
-                      <div className="space-y-0.5 min-w-0">
-                        <div className="text-[11px] text-slate-800 dark:text-slate-100 leading-snug">
-                          {n.message}
+                  {visibleNotifications.map((n) => {
+                    const tone = getAlertTone(n);
+                    return (
+                      <div
+                        key={n.id}
+                        className={`rounded-lg border px-2.5 py-2 flex items-start justify-between gap-2 ${
+                          n.read
+                            ? 'border-slate-100 dark:border-slate-800/70'
+                            : tone === 'bull'
+                              ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20'
+                              : tone === 'bear'
+                                ? 'border-rose-200 dark:border-rose-900/60 bg-rose-50/40 dark:bg-rose-950/20'
+                                : 'border-blue-200 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20'
+                        }`}
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div
+                            className={`text-[11px] leading-snug font-medium ${
+                              tone === 'bull'
+                                ? 'text-emerald-700 dark:text-emerald-300'
+                                : tone === 'bear'
+                                  ? 'text-rose-700 dark:text-rose-300'
+                                  : 'text-slate-800 dark:text-slate-100'
+                            }`}
+                          >
+                            {n.message}
+                          </div>
+                          <div className="font-mono text-[10px] text-slate-400">
+                            {n.category} · {istStamp(n.atMs)}
+                          </div>
                         </div>
-                        <div className="font-mono text-[10px] text-slate-400">
-                          {n.category} · {istStamp(n.atMs)}
-                        </div>
+                        {n.symbol && n.source && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onSelectSymbol(n.symbol!, n.source!);
+                            }}
+                            title={`Open ${n.symbol} chart`}
+                            className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-blue-600 cursor-pointer shrink-0"
+                          >
+                            <TrendingUp className="w-3 h-3" />
+                          </button>
+                        )}
                       </div>
-                      {n.symbol && n.source && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onSelectSymbol(n.symbol!, n.source!);
-                          }}
-                          title={`Open ${n.symbol} chart`}
-                          className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-blue-600 cursor-pointer shrink-0"
-                        >
-                          <TrendingUp className="w-3 h-3" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -272,7 +345,7 @@ export const NotificationCenterPopover: React.FC<NotificationCenterPopoverProps>
             <div className="p-3 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Price Alerts ({armedAlerts.length})
+                  Price Alerts ({sortedArmedAlerts.length})
                 </span>
                 <button
                   type="button"
@@ -285,13 +358,13 @@ export const NotificationCenterPopover: React.FC<NotificationCenterPopoverProps>
                   Create / Manage Alerts
                 </button>
               </div>
-              {armedAlerts.length === 0 ? (
+              {sortedArmedAlerts.length === 0 ? (
                 <div className="py-6 text-center text-[11px] text-slate-400 font-mono">
                   No armed alerts yet. Use the Simulator Alerts tab or chart Simulate menu.
                 </div>
               ) : (
                 <div className="space-y-1">
-                  {armedAlerts.map((al) => {
+                  {sortedArmedAlerts.map((al) => {
                     const kind = al.conditionKind || 'PRICE';
                     const isBull =
                       kind === 'PRICE'

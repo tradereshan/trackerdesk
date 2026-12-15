@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   Bell,
+  Compass,
   Download,
   ExternalLink,
   FlaskConical,
@@ -11,19 +12,27 @@ import {
   Layers,
   Play,
   RefreshCw,
+  Search,
+  ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-react';
 import { BrokerProfile, Candle, PageSheetTable, SimPrefillTarget, SymbolSource } from '../types';
 import { loadKlines } from '../services/marketApi';
 import { useAppData } from '../contexts/AppDataContext';
 import { usePublishPageSheet } from '../hooks/usePublishPageSheet';
+import { fmtMoney, fmtSignedPct } from '../utils/format';
 import {
+  BACKTEST_SCALING_PRESETS,
   BACKTEST_STRATEGIES,
   BacktestConfig,
   BacktestDirection,
   BacktestResult,
+  BacktestScalingPreset,
+  BacktestStrategyGroup,
   BacktestStrategyId,
   GridFuturesBias,
+  LAST_BACKTEST_STORAGE_KEY,
+  LastBacktestSnapshot,
   OptimizeCell,
   OptimizeGridResult,
   defaultGridBoundsFromCandles,
@@ -33,15 +42,18 @@ import {
   runStrategyBacktest,
 } from '../utils/backtestEngine';
 import { BROKERS_UPDATED_EVENT, readActiveBrokerId, readBrokerProfiles } from '../utils/brokerConfig';
-import { downloadLocal, fmtT, fp } from '../utils/format';
+import { downloadLocal, fmtT, fp, writeStorageJson } from '../utils/format';
 
 export interface StrategyBacktesterProps {
   activeSym: string;
   activeSrc?: 'bn' | 'yf' | 'nse';
   activeMarket?: 'spot' | 'fut';
+  activeTf?: string;
+  initialStrategyId?: BacktestStrategyId | null;
   theme: 'slate' | 'paper';
   onSelectSymbol?: (sym: string, src: SymbolSource, explicitMkt?: 'spot' | 'fut') => void;
   onSimulateSymbol?: (prefill: SimPrefillTarget) => void;
+  onOpenMonteCarlo?: (snapshot: LastBacktestSnapshot) => void;
   onToast?: (msg: string) => void;
 }
 
@@ -73,27 +85,16 @@ function inferInitialAsset(
   return { sym: activeSym, mkt: 'auto' };
 }
 
-function fmtMoney(v: number): string {
-  if (!Number.isFinite(v)) return '$0.00';
-  const sign = v < 0 ? '-' : '';
-  return `${sign}$${Math.abs(v).toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-function fmtSignedPct(v: number): string {
-  if (!Number.isFinite(v)) return '0.00%';
-  return `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`;
-}
-
 export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
   activeSym,
   activeSrc,
   activeMarket,
+  activeTf,
+  initialStrategyId,
   theme,
   onSelectSymbol,
   onSimulateSymbol,
+  onOpenMonteCarlo,
   onToast,
 }) => {
   const { addSimAlert } = useAppData();
@@ -101,12 +102,16 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
     () => inferInitialAsset(activeSym, activeSrc, activeMarket),
     [activeSym, activeSrc, activeMarket]
   );
+  const normalizedActiveTf = useMemo(
+    () => (activeTf && (TF_OPTIONS as readonly string[]).includes(activeTf) ? activeTf : '1h'),
+    [activeTf]
+  );
 
   // Market & data selection
   const [symbol, setSymbol] = useState<string>(initial.sym);
   const [customSymInput, setCustomSymInput] = useState<string>(initial.sym);
   const [market, setMarket] = useState<'auto' | 'yf'>(initial.mkt);
-  const [tf, setTf] = useState<string>('1h');
+  const [tf, setTf] = useState<string>(normalizedActiveTf);
   const [barLimit, setBarLimit] = useState<number>(500);
 
   const [candles, setCandles] = useState<Candle[]>([]);
@@ -115,15 +120,28 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
   const [loadedMeta, setLoadedMeta] = useState<{ sym: string; tf: string; mkt: string; count: number } | null>(null);
 
   // Strategy selection & config
-  const [strategyId, setStrategyId] = useState<BacktestStrategyId>('ema_cross');
+  const [strategyGroupFilter, setStrategyGroupFilter] = useState<'all' | BacktestStrategyGroup>('all');
+  const [strategySearch, setStrategySearch] = useState<string>('');
+  const [strategyId, setStrategyId] = useState<BacktestStrategyId>(initialStrategyId || 'ema_cross');
+  const [activeScalingPreset, setActiveScalingPreset] = useState<string>('balanced_multileg');
   const [initialCapital, setInitialCapital] = useState<string>('10000');
-  const [positionSizePct, setPositionSizePct] = useState<string>('95');
+  const [positionSizePct, setPositionSizePct] = useState<string>('30');
   const [feeMode, setFeeMode] = useState<'exchange' | string>('exchange');
   const [feeBps, setFeeBps] = useState<string>('5');
   const [slippageBps, setSlippageBps] = useState<string>('2');
   const [direction, setDirection] = useState<BacktestDirection>('both');
   const [stopLossPct, setStopLossPct] = useState<string>('2.5');
   const [takeProfitPct, setTakeProfitPct] = useState<string>('5');
+
+  // Pyramiding & Averaging (Scale-In) — both ON by default
+  const [pyramidEnabled, setPyramidEnabled] = useState<boolean>(true);
+  const [averageEnabled, setAverageEnabled] = useState<boolean>(true);
+  const [maxEntries, setMaxEntries] = useState<string>('4');
+  const [pyramidStepPct, setPyramidStepPct] = useState<string>('1.5');
+  const [pyramidSizeMult, setPyramidSizeMult] = useState<string>('0.75');
+  const [averageStepPct, setAverageStepPct] = useState<string>('2.0');
+  const [averageSizeMult, setAverageSizeMult] = useState<string>('1.25');
+  const [moveSlToBreakevenOnPyramid, setMoveSlToBreakevenOnPyramid] = useState<boolean>(true);
 
   // Classic indicator settings
   const [fastPeriod, setFastPeriod] = useState<string>('9');
@@ -160,16 +178,25 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
     return () => window.removeEventListener(BROKERS_UPDATED_EVENT, syncBrokers);
   }, []);
 
-  // Comparison, Optimizer & trade log controls
+  // Comparison, Optimizer, Hover Crosshair & trade log controls
   const [showCompare, setShowCompare] = useState<boolean>(false);
   const [showOptimizer, setShowOptimizer] = useState<boolean>(false);
+  const [optMode, setOptMode] = useState<'strategy' | 'scaling'>('strategy');
   const [optMetric, setOptMetric] = useState<'netReturnPct' | 'profitFactor' | 'winRatePct'>('netReturnPct');
   const [selectedOptCell, setSelectedOptCell] = useState<OptimizeCell | null>(null);
   const [tradeFilter, setTradeFilter] = useState<'all' | 'wins' | 'losses'>('all');
+  const [chartHoverIdx, setChartHoverIdx] = useState<number | null>(null);
 
   const equityCanvasRef = useRef<HTMLCanvasElement>(null);
   const priceCanvasRef = useRef<HTMLCanvasElement>(null);
   const fetchSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (initialStrategyId) {
+      setStrategyId(initialStrategyId);
+      setStrategyGroupFilter('all');
+    }
+  }, [initialStrategyId]);
 
   const fetchCandles = useCallback(
     async (targetSym: string, targetTf: string, targetLimit: number, targetMkt: 'auto' | 'yf') => {
@@ -222,7 +249,7 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
     return {
       strategyId,
       initialCapital: Math.max(100, Number(initialCapital) || 10000),
-      positionSizePct: Math.min(100, Math.max(5, Number(positionSizePct) || 95)),
+      positionSizePct: Math.min(100, Math.max(5, Number(positionSizePct) || 30)),
       feeBps: Math.max(0, Number(feeBps) || 0),
       slippageBps: Math.max(0, Number(slippageBps) || 0),
       direction,
@@ -240,6 +267,14 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
       stMult: Math.max(0.5, Number(stMult) || 3),
       donchianEntry: Math.max(3, Number(donchianEntry) || 20),
       donchianExit: Math.max(2, Number(donchianExit) || 10),
+      pyramidEnabled,
+      averageEnabled,
+      maxEntries: Math.min(8, Math.max(1, Math.floor(Number(maxEntries) || 4))),
+      pyramidStepPct: Math.max(0.2, Number(pyramidStepPct) || 1.5),
+      pyramidSizeMult: Math.min(3, Math.max(0.1, Number(pyramidSizeMult) || 0.75)),
+      averageStepPct: Math.max(0.2, Number(averageStepPct) || 2.0),
+      averageSizeMult: Math.min(3, Math.max(0.1, Number(averageSizeMult) || 1.25)),
+      moveSlToBreakevenOnPyramid,
       gridCount: Math.min(60, Math.max(3, Math.floor(Number(gridCount) || 14))),
       gridLower: Number(gridLower) || 0,
       gridUpper: Number(gridUpper) || 0,
@@ -270,6 +305,14 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
     stMult,
     donchianEntry,
     donchianExit,
+    pyramidEnabled,
+    averageEnabled,
+    maxEntries,
+    pyramidStepPct,
+    pyramidSizeMult,
+    averageStepPct,
+    averageSizeMult,
+    moveSlToBreakevenOnPyramid,
     gridCount,
     gridLower,
     gridUpper,
@@ -302,15 +345,62 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
   const optGrid = useMemo<OptimizeGridResult | null>(() => {
     if (!showOptimizer || candles.length < 25) return null;
     try {
-      return runParameterGridOptimization(candles, config);
+      return runParameterGridOptimization(candles, config, optMode);
     } catch {
       return null;
     }
-  }, [showOptimizer, candles, config]);
+  }, [showOptimizer, candles, config, optMode]);
 
   useEffect(() => {
     setSelectedOptCell(optGrid?.bestCell || null);
   }, [optGrid]);
+
+  const activeMeta = useMemo(
+    () => BACKTEST_STRATEGIES.find((s) => s.id === strategyId) || BACKTEST_STRATEGIES[0],
+    [strategyId]
+  );
+
+  // Persist latest backtest snapshot so Monte Carlo simulator can import stats seamlessly
+  const latestSnapshot = useMemo<LastBacktestSnapshot | null>(() => {
+    if (!result) return null;
+    return {
+      symbol: loadedMeta?.sym || symbol,
+      tf: loadedMeta?.tf || tf,
+      strategyId: result.strategyId,
+      strategyName: result.strategyName,
+      initialCapital: result.initialCapital,
+      winRatePct: Number(result.winRatePct.toFixed(1)),
+      rewardToRisk: Number(result.rewardToRisk.toFixed(2)),
+      totalTrades: result.totalTrades,
+      netReturnPct: Number(result.netReturnPct.toFixed(2)),
+      maxDrawdownPct: Number(result.maxDrawdownPct.toFixed(2)),
+      sharpeApprox: Number(result.sharpeApprox.toFixed(2)),
+      updatedAt: Date.now(),
+    };
+  }, [result, loadedMeta?.sym, loadedMeta?.tf, symbol, tf]);
+
+  useEffect(() => {
+    if (latestSnapshot && latestSnapshot.totalTrades > 0) {
+      writeStorageJson(LAST_BACKTEST_STORAGE_KEY, latestSnapshot);
+    }
+  }, [latestSnapshot]);
+
+  const applyScalingPreset = (preset: BacktestScalingPreset) => {
+    const p = preset.patch;
+    setActiveScalingPreset(preset.id);
+    setPositionSizePct(String(p.positionSizePct));
+    setStopLossPct(String(p.stopLossPct));
+    setTakeProfitPct(String(p.takeProfitPct));
+    setPyramidEnabled(p.pyramidEnabled);
+    setAverageEnabled(p.averageEnabled);
+    setMaxEntries(String(p.maxEntries));
+    setPyramidStepPct(String(p.pyramidStepPct));
+    setPyramidSizeMult(String(p.pyramidSizeMult));
+    setAverageStepPct(String(p.averageStepPct));
+    setAverageSizeMult(String(p.averageSizeMult));
+    setMoveSlToBreakevenOnPyramid(p.moveSlToBreakevenOnPyramid);
+    onToast?.(`Applied "${preset.name}" scaling profile.`);
+  };
 
   const applyOptCell = (cell: OptimizeCell) => {
     if (!cell.valid) return;
@@ -325,6 +415,8 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
     if (p.stMult != null) setStMult(String(p.stMult));
     if (p.donchianEntry != null) setDonchianEntry(String(p.donchianEntry));
     if (p.donchianExit != null) setDonchianExit(String(p.donchianExit));
+    if (p.pyramidStepPct != null) setPyramidStepPct(String(p.pyramidStepPct));
+    if (p.averageStepPct != null) setAverageStepPct(String(p.averageStepPct));
     if (p.stopLossPct != null) setStopLossPct(String(p.stopLossPct));
     if (p.takeProfitPct != null) setTakeProfitPct(String(p.takeProfitPct));
     if (p.gridCount != null) setGridCount(String(p.gridCount));
@@ -334,11 +426,6 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
       `Applied ${optGrid?.rowParamLabel}=${cell.rowLabel}, ${optGrid?.colParamLabel}=${cell.colLabel} (${cell.netReturnPct >= 0 ? '+' : ''}${cell.netReturnPct.toFixed(2)}%)`
     );
   };
-
-  const activeMeta = useMemo(
-    () => BACKTEST_STRATEGIES.find((s) => s.id === strategyId) || BACKTEST_STRATEGIES[0],
-    [strategyId]
-  );
 
   const isGrid = isGridStrategy(strategyId);
 
@@ -378,9 +465,12 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
     const header = [
       'ID',
       'Side',
+      'Legs',
+      'Pyramids',
+      'Averages',
       'Entry Time',
       'Exit Time',
-      'Entry Price',
+      'Avg Entry Price',
       'Exit Price',
       'Qty',
       'Notional USD',
@@ -394,6 +484,9 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
       [
         t.id,
         t.side,
+        t.legs ?? 1,
+        t.pyramids ?? 0,
+        t.averages ?? 0,
         `"${fmtT(t.entryTime)}"`,
         `"${fmtT(t.exitTime)}"`,
         t.entryPrice,
@@ -435,6 +528,9 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
           'WinRatePct',
           'ProfitFactor',
           'TotalTrades',
+          'PyramidAdds',
+          'AverageAdds',
+          'AvgLegsPerTrade',
           'TotalFeesUSD',
         ],
         rows: [
@@ -452,6 +548,9 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
             Number(result.winRatePct.toFixed(2)),
             Number.isFinite(result.profitFactor) ? Number(result.profitFactor.toFixed(2)) : 'INF',
             result.totalTrades,
+            result.pyramidAddsTotal ?? 0,
+            result.averageAddsTotal ?? 0,
+            Number((result.avgLegsPerTrade ?? 1).toFixed(2)),
             Number(result.totalFeesUsd.toFixed(2)),
           ],
         ],
@@ -465,6 +564,9 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
         headers: [
           'ID',
           'Side',
+          'Legs',
+          'Pyramids',
+          'Averages',
           'EntryTime',
           'ExitTime',
           'EntryPrice',
@@ -480,6 +582,9 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
         rows: result.trades.slice(0, 1500).map((t) => [
           t.id,
           t.side,
+          t.legs ?? 1,
+          t.pyramids ?? 0,
+          t.averages ?? 0,
           fmtT(t.entryTime),
           fmtT(t.exitTime),
           t.entryPrice,
@@ -616,12 +721,36 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
         const x = Math.min(w - 72, Math.max(padL, xAt(idx) - 24));
         ctx.fillText(label, x, h - 8);
       }
+
+      // Interactive hover crosshair & dot
+      if (chartHoverIdx != null && chartHoverIdx >= 0 && chartHoverIdx < pts.length) {
+        const pt = pts[chartHoverIdx];
+        const hx = xAt(chartHoverIdx);
+        const hy = yAt(pt.equity);
+        ctx.save();
+        ctx.strokeStyle = dark ? 'rgba(148,163,184,0.45)' : 'rgba(51,65,85,0.38)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(hx, padT);
+        ctx.lineTo(hx, padT + ch);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.fillStyle = eqCol;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = dark ? '#0f172a' : '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
     };
 
     draw();
     window.addEventListener('resize', draw);
     return () => window.removeEventListener('resize', draw);
-  }, [result, theme]);
+  }, [result, theme, chartHoverIdx]);
 
   // --- Draw Chart 2: Price History with Trade Markers OR Grid Levels Overlay ---
   useEffect(() => {
@@ -727,7 +856,7 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
       });
       ctx.stroke();
 
-      // Classic strategy markers (entries & exits)
+      // Classic strategy markers (entries, pyramid/average scale-ins & exits)
       if (!result.isGrid) {
         const stepDraw = result.trades.length > 90 ? Math.ceil(result.trades.length / 90) : 1;
         result.trades.forEach((t, idx) => {
@@ -748,6 +877,21 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
           ctx.closePath();
           ctx.fill();
 
+          if (t.scaleEvents?.length) {
+            t.scaleEvents.forEach((ev) => {
+              const sx = xAt(ev.idx);
+              const sy = yAt(ev.price);
+              ctx.fillStyle = ev.kind === 'PYRAMID' ? '#06b6d4' : '#f59e0b';
+              ctx.beginPath();
+              ctx.moveTo(sx, sy - 3.5);
+              ctx.lineTo(sx + 3.5, sy);
+              ctx.lineTo(sx, sy + 3.5);
+              ctx.lineTo(sx - 3.5, sy);
+              ctx.closePath();
+              ctx.fill();
+            });
+          }
+
           const xx = xAt(t.exitIdx);
           const xy = yAt(t.exitPrice);
           ctx.strokeStyle = t.netPnlUsd >= 0 ? '#10b981' : '#f43f5e';
@@ -767,21 +911,85 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
         const x = Math.min(w - 72, Math.max(padL, xAt(idx) - 24));
         ctx.fillText(label, x, h - 8);
       }
+
+      // Interactive hover crosshair & price marker
+      if (chartHoverIdx != null && chartHoverIdx >= 0 && chartHoverIdx < candles.length) {
+        const c = candles[chartHoverIdx];
+        const hx = xAt(chartHoverIdx);
+        const hy = yAt(c.c);
+        ctx.save();
+        ctx.strokeStyle = dark ? 'rgba(148,163,184,0.45)' : 'rgba(51,65,85,0.38)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(hx, padT);
+        ctx.lineTo(hx, padT + ch);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.fillStyle = priceCol;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = dark ? '#0f172a' : '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
     };
 
     draw();
     window.addEventListener('resize', draw);
     return () => window.removeEventListener('resize', draw);
-  }, [candles, result, theme]);
+  }, [candles, result, theme, chartHoverIdx]);
 
-  const classicStrategies = useMemo(
-    () => BACKTEST_STRATEGIES.filter((s) => s.category === 'classic'),
+  const handleCanvasHover = (e: React.MouseEvent<HTMLCanvasElement>, count: number) => {
+    if (count < 2) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const padL = 62;
+    const padR = 16;
+    const cw = Math.max(40, rect.width - padL - padR);
+    const x = e.clientX - rect.left - padL;
+    const frac = Math.min(1, Math.max(0, x / cw));
+    const idx = Math.round(frac * (count - 1));
+    setChartHoverIdx(idx);
+  };
+
+  const hoverInspect = useMemo(() => {
+    if (chartHoverIdx == null || !result || !candles[chartHoverIdx]) return null;
+    const eqPt = result.equityCurve[chartHoverIdx] || null;
+    const bar = candles[chartHoverIdx];
+    const matchingTrade = result.trades.find(
+      (t) =>
+        t.entryIdx === chartHoverIdx ||
+        t.exitIdx === chartHoverIdx ||
+        t.scaleEvents?.some((ev) => ev.idx === chartHoverIdx)
+    );
+    return { bar, eqPt, matchingTrade, idx: chartHoverIdx };
+  }, [chartHoverIdx, result, candles]);
+
+  const groupCounts = useMemo(
+    () => ({
+      all: BACKTEST_STRATEGIES.length,
+      trend: BACKTEST_STRATEGIES.filter((s) => s.group === 'trend').length,
+      momentum: BACKTEST_STRATEGIES.filter((s) => s.group === 'momentum').length,
+      volume: BACKTEST_STRATEGIES.filter((s) => s.group === 'volume').length,
+      grid: BACKTEST_STRATEGIES.filter((s) => s.group === 'grid').length,
+    }),
     []
   );
-  const gridStrategies = useMemo(
-    () => BACKTEST_STRATEGIES.filter((s) => s.category === 'grid'),
-    []
-  );
+
+  const filteredStrategies = useMemo(() => {
+    const q = strategySearch.trim().toLowerCase();
+    return BACKTEST_STRATEGIES.filter((s) => {
+      if (strategyGroupFilter !== 'all' && s.group !== strategyGroupFilter) return false;
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.tagline.toLowerCase().includes(q) ||
+        s.description.toLowerCase().includes(q)
+      );
+    });
+  }, [strategyGroupFilter, strategySearch]);
 
   const openChart = () => {
     if (!onSelectSymbol) return;
@@ -856,16 +1064,33 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
               </h2>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Test pre-built trend, momentum, mean-reversion, and arithmetic/geometric/futures grid bots on real OHLCV history.
+              Backtest {BACKTEST_STRATEGIES.length} quantitative trend, momentum, volume-flow, and grid bot strategies with multi-leg Pyramiding &amp; Averaging on real OHLCV history.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {(initial.sym !== symbol || normalizedActiveTf !== tf) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSymbol(initial.sym);
+                  setCustomSymInput(initial.sym);
+                  setMarket(initial.mkt);
+                  setTf(normalizedActiveTf);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-blue-500/40 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                title="Load currently active chart symbol & timeframe"
+              >
+                <Compass className="w-3.5 h-3.5" />
+                <span>Sync {initial.sym} · {normalizedActiveTf}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => void fetchCandles(symbol, tf, barLimit, market)}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white cursor-pointer transition-colors whitespace-nowrap shrink-0"
             >
               {loading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
               <span>{loading ? 'Loading Bars…' : 'Reload & Run'}</span>
@@ -875,7 +1100,7 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
               type="button"
               onClick={() => setShowOptimizer((v) => !v)}
               disabled={candles.length < 25}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                 showOptimizer
                   ? 'bg-indigo-600 text-white border-indigo-600'
                   : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -889,21 +1114,33 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
               type="button"
               onClick={() => setShowCompare((v) => !v)}
               disabled={!candles.length}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                 showCompare
                   ? 'bg-emerald-600 text-white border-emerald-600'
                   : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
             >
               <BarChart3 className="w-3.5 h-3.5" />
-              <span>{showCompare ? 'Hide Comparison' : 'Compare All 10 Presets'}</span>
+              <span>{showCompare ? 'Hide Comparison' : `Compare All ${BACKTEST_STRATEGIES.length}`}</span>
             </button>
+
+            {onOpenMonteCarlo && latestSnapshot && latestSnapshot.totalTrades > 0 && (
+              <button
+                type="button"
+                onClick={() => onOpenMonteCarlo(latestSnapshot)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-violet-500/40 text-violet-700 dark:text-violet-300 hover:bg-violet-500/10 cursor-pointer whitespace-nowrap shrink-0"
+                title="Stress-test this strategy's Win Rate and R:R across 500–1,000 randomized paths"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Monte Carlo</span>
+              </button>
+            )}
 
             {onSimulateSymbol && candles.length > 0 && (
               <button
                 type="button"
                 onClick={handleSimulateSignal}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 cursor-pointer whitespace-nowrap shrink-0"
                 title="Send latest signal direction & SL/TP to Paper Trade Simulator"
               >
                 <Play className="w-3.5 h-3.5" />
@@ -915,7 +1152,7 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
               <button
                 type="button"
                 onClick={() => void handleArmSignalAlert()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
                 title="Arm live breakout price alert at +0.8% / -0.8%"
               >
                 <Bell className="w-3.5 h-3.5 text-amber-500" />
@@ -927,7 +1164,7 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
               <button
                 type="button"
                 onClick={openChart}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>Open Chart</span>
@@ -1038,48 +1275,75 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
       {/* Strategy Selector + Parameter Builder */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* Left: Pre-built & Grid Strategy List */}
-        <div className="td-card p-4 lg:col-span-5 space-y-3">
-          <div className="space-y-2">
+        <div className="td-card p-4 lg:col-span-5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               <Activity className="w-3.5 h-3.5 text-blue-500" />
-              <span>Pre-Built Strategies (7)</span>
+              <span>Strategies ({filteredStrategies.length})</span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-1.5">
-              {classicStrategies.map((s) => {
-                const active = strategyId === s.id;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => setStrategyId(s.id)}
-                    className={`text-left px-3 py-2 rounded-lg border cursor-pointer transition-colors ${
-                      active
-                        ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/40'
-                        : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                        {s.name}
-                      </span>
-                      <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                        {s.tagline}
-                      </span>
-                    </div>
-                  </button>
-                );
-              })}
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  ['all', `All (${groupCounts.all})`],
+                  ['trend', `Trend (${groupCounts.trend})`],
+                  ['momentum', `Mom (${groupCounts.momentum})`],
+                  ['volume', `Vol (${groupCounts.volume})`],
+                  ['grid', `Grid (${groupCounts.grid})`],
+                ] as const
+              ).map(([gKey, lbl]) => (
+                <button
+                  key={gKey}
+                  type="button"
+                  onClick={() => setStrategyGroupFilter(gKey)}
+                  className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                    strategyGroupFilter === gKey
+                      ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                      : 'border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              <Grid3X3 className="w-3.5 h-3.5 text-emerald-500" />
-              <span>Grid Bot Strategies (3)</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-1.5">
-              {gridStrategies.map((s) => {
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={strategySearch}
+              onChange={(e) => setStrategySearch(e.target.value)}
+              placeholder={`Search ${BACKTEST_STRATEGIES.length} strategies (e.g. Hull, VWAP, Squeeze, Grid)…`}
+              className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-1.5 max-h-[385px] overflow-y-auto pr-1">
+            {filteredStrategies.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-400">
+                No strategy matches "{strategySearch}".
+              </div>
+            ) : (
+              filteredStrategies.map((s) => {
                 const active = strategyId === s.id;
+                const isGridStrat = s.group === 'grid';
+                const tagCol =
+                  s.group === 'grid'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : s.group === 'volume'
+                      ? 'text-cyan-600 dark:text-cyan-400'
+                      : s.group === 'momentum'
+                        ? 'text-violet-600 dark:text-violet-400'
+                        : 'text-blue-600 dark:text-blue-400';
+                const tagTxt =
+                  s.group === 'grid'
+                    ? 'GRID'
+                    : s.group === 'volume'
+                      ? 'VOL'
+                      : s.group === 'momentum'
+                        ? 'MOM'
+                        : 'TREND';
+
                 return (
                   <button
                     key={s.id}
@@ -1087,22 +1351,33 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
                     onClick={() => setStrategyId(s.id)}
                     className={`text-left px-3 py-2 rounded-lg border cursor-pointer transition-colors ${
                       active
-                        ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40'
+                        ? isGridStrat
+                          ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40'
+                          : 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/40'
                         : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                        {s.name}
-                      </span>
-                      <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                        {s.tagline}
-                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {isGridStrat && <Grid3X3 className="w-3 h-3 text-emerald-500 shrink-0" />}
+                        <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {s.name}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0 font-mono">
+                        <span className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 hidden sm:inline">
+                          {s.tagline}
+                        </span>
+                        <span className="text-slate-300 dark:text-slate-700 hidden sm:inline">·</span>
+                        <span className={`text-[10px] font-bold uppercase ${tagCol}`}>
+                          {tagTxt}
+                        </span>
+                      </div>
                     </div>
                   </button>
                 );
-              })}
-            </div>
+              })
+            )}
           </div>
         </div>
 
@@ -1190,7 +1465,7 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
             <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
-                  <label className="block text-[11px] text-slate-500 mb-1">Position Size (%)</label>
+                  <label className="block text-[11px] text-slate-500 mb-1">Base Leg Size (%)</label>
                   <input
                     type="number"
                     min={5}
@@ -1387,6 +1662,130 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* Pyramiding & Averaging (Scale-In Engine) */}
+              <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
+                    Pyramiding &amp; Averaging (Multi-Leg Scaling)
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {BACKTEST_SCALING_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        title={preset.hint}
+                        onClick={() => applyScalingPreset(preset)}
+                        className={`px-2 py-0.5 rounded text-[10px] font-medium border cursor-pointer transition-colors whitespace-nowrap ${
+                          activeScalingPreset === preset.id
+                            ? 'bg-cyan-600 text-white border-cyan-600'
+                            : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {preset.name.replace(' (Default)', '')}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={pyramidEnabled}
+                      onChange={(e) => setPyramidEnabled(e.target.checked)}
+                      className="rounded border-slate-300 text-cyan-600 focus:ring-cyan-500"
+                    />
+                    <span>Pyramid (Scale Winners)</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={averageEnabled}
+                      onChange={(e) => setAverageEnabled(e.target.checked)}
+                      className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                    />
+                    <span>Average / DCA (Scale Pullbacks)</span>
+                  </label>
+                  {pyramidEnabled && (
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] text-slate-600 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={moveSlToBreakevenOnPyramid}
+                        onChange={(e) => setMoveSlToBreakevenOnPyramid(e.target.checked)}
+                        className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <span>Breakeven Lock</span>
+                    </label>
+                  )}
+                </div>
+
+                {(pyramidEnabled || averageEnabled) && (
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-1">Max Legs (1–8)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={8}
+                        value={maxEntries}
+                        onChange={(e) => setMaxEntries(e.target.value)}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-cyan-600 dark:text-cyan-400 mb-1">Pyramid Step %</label>
+                      <input
+                        type="number"
+                        min={0.2}
+                        step="0.25"
+                        disabled={!pyramidEnabled}
+                        value={pyramidStepPct}
+                        onChange={(e) => setPyramidStepPct(e.target.value)}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-50 font-mono tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-cyan-600 dark:text-cyan-400 mb-1">Pyramid Mult</label>
+                      <input
+                        type="number"
+                        min={0.1}
+                        max={3}
+                        step="0.1"
+                        disabled={!pyramidEnabled}
+                        value={pyramidSizeMult}
+                        onChange={(e) => setPyramidSizeMult(e.target.value)}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-50 font-mono tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-amber-600 dark:text-amber-400 mb-1">Average Step %</label>
+                      <input
+                        type="number"
+                        min={0.2}
+                        step="0.25"
+                        disabled={!averageEnabled}
+                        value={averageStepPct}
+                        onChange={(e) => setAverageStepPct(e.target.value)}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-50 font-mono tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-amber-600 dark:text-amber-400 mb-1">Average Mult</label>
+                      <input
+                        type="number"
+                        min={0.1}
+                        max={3}
+                        step="0.1"
+                        disabled={!averageEnabled}
+                        value={averageSizeMult}
+                        onChange={(e) => setAverageSizeMult(e.target.value)}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-50 font-mono tabular-nums"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -1519,27 +1918,53 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
               </p>
             </div>
 
-            <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-800 p-0.5 text-[11px]">
-              {(
-                [
-                  ['netReturnPct', 'Net Return %'],
-                  ['profitFactor', 'Profit Factor'],
-                  ['winRatePct', 'Win Rate %'],
-                ] as const
-              ).map(([m, lbl]) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => setOptMetric(m)}
-                  className={`px-2.5 py-1 rounded cursor-pointer font-medium ${
-                    optMetric === m
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              {!isGrid && (
+                <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-800 p-0.5 text-[11px]">
+                  {(
+                    [
+                      ['strategy', 'Strategy / Risk Params'],
+                      ['scaling', 'Pyramid × Average %'],
+                    ] as const
+                  ).map(([modeKey, lbl]) => (
+                    <button
+                      key={modeKey}
+                      type="button"
+                      onClick={() => setOptMode(modeKey)}
+                      className={`px-2.5 py-1 rounded cursor-pointer font-medium whitespace-nowrap ${
+                        optMode === modeKey
+                          ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-800 p-0.5 text-[11px]">
+                {(
+                  [
+                    ['netReturnPct', 'Net Return %'],
+                    ['profitFactor', 'Profit Factor'],
+                    ['winRatePct', 'Win Rate %'],
+                  ] as const
+                ).map(([m, lbl]) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setOptMetric(m)}
+                    className={`px-2.5 py-1 rounded cursor-pointer font-medium whitespace-nowrap ${
+                      optMetric === m
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -1690,14 +2115,14 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
         </section>
       )}
 
-      {/* Compare All 10 Presets Leaderboard */}
+      {/* Compare All Presets Leaderboard */}
       {showCompare && comparison.length > 0 && (
         <section className="td-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Layers className="w-4 h-4 text-emerald-500" />
               <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                All-10 Strategy &amp; Grid Leaderboard ({loadedMeta?.sym} · {loadedMeta?.tf})
+                All-{comparison.length} Strategy &amp; Grid Leaderboard ({loadedMeta?.sym} · {loadedMeta?.tf})
               </h3>
             </div>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -1705,9 +2130,9 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
             </span>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
             <table className="w-full text-xs">
-              <thead>
+              <thead className="sticky top-0 bg-white dark:bg-slate-900">
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] uppercase tracking-wider text-slate-500">
                   <th className="py-2 pr-3 text-left">Strategy</th>
                   <th className="py-2 px-2 text-left">Type</th>
@@ -1717,6 +2142,7 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
                   <th className="py-2 px-2 text-right">Win Rate</th>
                   <th className="py-2 px-2 text-right">Profit Factor</th>
                   <th className="py-2 px-2 text-right">Max DD</th>
+                  <th className="py-2 px-2 text-right">Scale Adds</th>
                   <th className="py-2 pl-2 text-right">Trades / Cycles</th>
                 </tr>
               </thead>
@@ -1762,6 +2188,11 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
                       <td className="py-2 px-2 text-right">{row.profitFactor.toFixed(2)}</td>
                       <td className="py-2 px-2 text-right text-rose-600 dark:text-rose-400">
                         -{row.maxDrawdownPct.toFixed(2)}%
+                      </td>
+                      <td className="py-2 px-2 text-right text-[11px] text-slate-500">
+                        {row.isGrid
+                          ? '—'
+                          : `${row.pyramidAddsTotal ?? 0}P / ${row.averageAddsTotal ?? 0}A`}
                       </td>
                       <td className="py-2 pl-2 text-right">{row.totalTrades}</td>
                     </tr>
@@ -1819,6 +2250,11 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
               </div>
               <div className="text-[11px] font-mono tabular-nums text-slate-500">
                 {result.wins}W / {result.losses}L ({result.totalTrades} total)
+                {!result.isGrid && ((result.pyramidAddsTotal ?? 0) > 0 || (result.averageAddsTotal ?? 0) > 0) && (
+                  <span className="block text-[10px] text-cyan-600 dark:text-cyan-400">
+                    Scale: +{result.pyramidAddsTotal ?? 0}P / +{result.averageAddsTotal ?? 0}A ({(result.avgLegsPerTrade ?? 1).toFixed(1)}x legs)
+                  </span>
+                )}
               </div>
             </div>
 
@@ -1868,35 +2304,103 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
             </div>
           </section>
 
+          {/* Deep Quant Analytics Strip: Sortino, Calmar, Streaks, Exposure, Long vs Short Split */}
+          <section className="td-card px-4 py-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs font-mono tabular-nums">
+            <div>
+              <div className="text-[10px] font-sans text-slate-400 uppercase tracking-wider">Sortino / Calmar</div>
+              <div className="font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                {result.sortinoApprox.toFixed(2)} / {result.calmarApprox.toFixed(2)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-sans text-slate-400 uppercase tracking-wider">Avg R:R (Win/Loss)</div>
+              <div className="font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                {result.rewardToRisk.toFixed(2)} R
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-sans text-slate-400 uppercase tracking-wider">Exposure / Hold</div>
+              <div className="font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                {result.exposurePct.toFixed(1)}% · {result.avgHoldBars.toFixed(1)}b
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-sans text-slate-400 uppercase tracking-wider">Max Streaks (W/L)</div>
+              <div className="font-bold mt-0.5">
+                <span className="text-emerald-600 dark:text-emerald-400">{result.maxConsecWins}W</span>
+                <span className="text-slate-400"> / </span>
+                <span className="text-rose-600 dark:text-rose-400">{result.maxConsecLosses}L</span>
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-sans text-slate-400 uppercase tracking-wider">Long Split</div>
+              <div className="font-bold mt-0.5 truncate">
+                <span className={result.longStats.netPnlUsd >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                  {fmtMoney(result.longStats.netPnlUsd)}
+                </span>
+                <span className="text-[10px] text-slate-400 ml-1">
+                  ({result.longStats.trades}T · {result.longStats.winRatePct.toFixed(0)}%)
+                </span>
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-sans text-slate-400 uppercase tracking-wider">Short Split</div>
+              <div className="font-bold mt-0.5 truncate">
+                <span className={result.shortStats.netPnlUsd >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                  {fmtMoney(result.shortStats.netPnlUsd)}
+                </span>
+                <span className="text-[10px] text-slate-400 ml-1">
+                  ({result.shortStats.trades}T · {result.shortStats.winRatePct.toFixed(0)}%)
+                </span>
+              </div>
+            </div>
+          </section>
+
           {result.stoppedOutByBoundary && (
             <div className="td-card p-3 border-amber-300 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-300">
               Grid emergency out-of-range stop boundary triggered during the test window and liquidated open grid inventory to protect capital.
             </div>
           )}
 
-          {/* Visual Charts: Equity Curve + Price/Grid Overlay */}
+          {/* Interactive Linked Charts: Equity Curve + Price/Grid Overlay */}
           <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="td-card p-4 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Equity Curve vs Buy &amp; Hold
                 </span>
-                <div className="flex items-center gap-3 text-[11px] text-slate-500">
-                  <span className="inline-flex items-center gap-1">
-                    <span
-                      className={`w-2.5 h-0.5 ${
-                        result.netProfitUsd >= 0 ? 'bg-emerald-500' : 'bg-rose-500'
-                      }`}
-                    />
-                    Strategy
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <span className="w-2.5 h-0.5 bg-slate-400" />
-                    Buy &amp; Hold
-                  </span>
-                </div>
+                {hoverInspect?.eqPt ? (
+                  <div className="flex items-center gap-2 font-mono text-[10.5px] tabular-nums">
+                    <span className="text-slate-400">{fmtT(hoverInspect.eqPt.t)}</span>
+                    <span className="font-bold text-slate-900 dark:text-slate-100">
+                      {fmtMoney(hoverInspect.eqPt.equity)}
+                    </span>
+                    <span className="text-slate-400">B&amp;H {fmtMoney(hoverInspect.eqPt.buyHoldEquity)}</span>
+                    <span className="text-rose-500">DD -{hoverInspect.eqPt.drawdownPct.toFixed(2)}%</span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className={`w-2.5 h-0.5 ${
+                          result.netProfitUsd >= 0 ? 'bg-emerald-500' : 'bg-rose-500'
+                        }`}
+                      />
+                      Strategy
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-0.5 bg-slate-400" />
+                      Buy &amp; Hold
+                    </span>
+                  </div>
+                )}
               </div>
-              <canvas ref={equityCanvasRef} className="w-full h-60 block" />
+              <canvas
+                ref={equityCanvasRef}
+                onMouseMove={(e) => handleCanvasHover(e, result.equityCurve.length)}
+                onMouseLeave={() => setChartHoverIdx(null)}
+                className="w-full h-60 block cursor-crosshair"
+              />
             </div>
 
             <div className="td-card p-4 space-y-2">
@@ -1904,15 +2408,32 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
                 <span className="font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   {result.isGrid
                     ? 'Price Action & Grid Levels Fill Density'
-                    : 'Price Action & Entry/Exit Signals'}
+                    : 'Price Action & Signals (+P/+A Scale Markers)'}
                 </span>
-                <span className="text-[11px] font-mono text-slate-500">
-                  {result.isGrid
-                    ? `${result.gridLevels?.length || 0} lines`
-                    : `${result.trades.length} executed trades`}
-                </span>
+                {hoverInspect ? (
+                  <div className="flex items-center gap-2 font-mono text-[10.5px] tabular-nums">
+                    <span className="text-slate-400">{fmtT(hoverInspect.bar.t)}</span>
+                    <span className="font-bold text-sky-600 dark:text-sky-400">{fp(hoverInspect.bar.c)}</span>
+                    {hoverInspect.matchingTrade && (
+                      <span className={hoverInspect.matchingTrade.netPnlUsd >= 0 ? 'text-emerald-500' : 'text-rose-500'}>
+                        #{hoverInspect.matchingTrade.id} {hoverInspect.matchingTrade.side} ({fmtMoney(hoverInspect.matchingTrade.netPnlUsd)})
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <span className="text-[11px] font-mono text-slate-500">
+                    {result.isGrid
+                      ? `${result.gridLevels?.length || 0} lines`
+                      : `${result.trades.length} trades · ${result.pyramidAddsTotal ?? 0}P / ${result.averageAddsTotal ?? 0}A`}
+                  </span>
+                )}
               </div>
-              <canvas ref={priceCanvasRef} className="w-full h-60 block" />
+              <canvas
+                ref={priceCanvasRef}
+                onMouseMove={(e) => handleCanvasHover(e, candles.length)}
+                onMouseLeave={() => setChartHoverIdx(null)}
+                className="w-full h-60 block cursor-crosshair"
+              />
             </div>
           </section>
 
@@ -2004,8 +2525,9 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
                     <tr>
                       <th className="py-2 pr-2 text-left">#</th>
                       <th className="py-2 px-2 text-left">Side / Type</th>
+                      <th className="py-2 px-2 text-center">Legs</th>
                       <th className="py-2 px-2 text-left">Entry Time</th>
-                      <th className="py-2 px-2 text-right">Entry</th>
+                      <th className="py-2 px-2 text-right">Avg Entry</th>
                       <th className="py-2 px-2 text-left">Exit Time</th>
                       <th className="py-2 px-2 text-right">Exit</th>
                       <th className="py-2 px-2 text-right">Fees</th>
@@ -2014,41 +2536,65 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
-                    {filteredTrades.slice(0, 250).map((t) => (
-                      <tr key={t.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                        <td className="py-1.5 pr-2 text-slate-400">{t.id}</td>
-                        <td className="py-1.5 px-2 font-sans font-semibold">
-                          <span
-                            className={
-                              t.side === 'LONG' || t.side === 'GRID_CYCLE'
+                    {filteredTrades.slice(0, 250).map((t) => {
+                      const pyr = t.pyramids ?? 0;
+                      const avg = t.averages ?? 0;
+                      const legs = t.legs ?? 1;
+                      const scaleTip = t.scaleEvents?.length
+                        ? t.scaleEvents.map((e) => `${e.kind === 'PYRAMID' ? '+P' : '+A'} @ ${fp(e.price)} (${fmtT(e.t)})`).join(' · ')
+                        : 'Single base entry';
+                      return (
+                        <tr
+                          key={t.id}
+                          onMouseEnter={() => setChartHoverIdx(t.entryIdx)}
+                          onMouseLeave={() => setChartHoverIdx(null)}
+                          className="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
+                        >
+                          <td className="py-1.5 pr-2 text-slate-400">{t.id}</td>
+                          <td className="py-1.5 px-2 font-sans font-semibold">
+                            <span
+                              className={
+                                t.side === 'LONG' || t.side === 'GRID_CYCLE'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }
+                            >
+                              {t.side === 'GRID_CYCLE' ? 'GRID' : t.side}
+                            </span>
+                          </td>
+                          <td className="py-1.5 px-2 text-center" title={scaleTip}>
+                            {legs > 1 ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold">
+                                <span>{legs}L</span>
+                                {pyr > 0 && <span className="text-cyan-600 dark:text-cyan-400">+{pyr}P</span>}
+                                {avg > 0 && <span className="text-amber-600 dark:text-amber-400">+{avg}A</span>}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">1L</span>
+                            )}
+                          </td>
+                          <td className="py-1.5 px-2 text-slate-500">{fmtT(t.entryTime)}</td>
+                          <td className="py-1.5 px-2 text-right">{fp(t.entryPrice)}</td>
+                          <td className="py-1.5 px-2 text-slate-500">{fmtT(t.exitTime)}</td>
+                          <td className="py-1.5 px-2 text-right">{fp(t.exitPrice)}</td>
+                          <td className="py-1.5 px-2 text-right text-slate-500">
+                            {fmtMoney(t.feesUsd)}
+                          </td>
+                          <td
+                            className={`py-1.5 px-2 text-right font-semibold ${
+                              t.netPnlUsd >= 0
                                 ? 'text-emerald-600 dark:text-emerald-400'
                                 : 'text-rose-600 dark:text-rose-400'
-                            }
+                            }`}
                           >
-                            {t.side === 'GRID_CYCLE' ? 'GRID' : t.side}
-                          </span>
-                        </td>
-                        <td className="py-1.5 px-2 text-slate-500">{fmtT(t.entryTime)}</td>
-                        <td className="py-1.5 px-2 text-right">{fp(t.entryPrice)}</td>
-                        <td className="py-1.5 px-2 text-slate-500">{fmtT(t.exitTime)}</td>
-                        <td className="py-1.5 px-2 text-right">{fp(t.exitPrice)}</td>
-                        <td className="py-1.5 px-2 text-right text-slate-500">
-                          {fmtMoney(t.feesUsd)}
-                        </td>
-                        <td
-                          className={`py-1.5 px-2 text-right font-semibold ${
-                            t.netPnlUsd >= 0
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-rose-600 dark:text-rose-400'
-                          }`}
-                        >
-                          {fmtMoney(t.netPnlUsd)} ({fmtSignedPct(t.pnlPct)})
-                        </td>
-                        <td className="py-1.5 pl-2 font-sans text-slate-600 dark:text-slate-300">
-                          {t.reason}
-                        </td>
-                      </tr>
-                    ))}
+                            {fmtMoney(t.netPnlUsd)} ({fmtSignedPct(t.pnlPct)})
+                          </td>
+                          <td className="py-1.5 pl-2 font-sans text-slate-600 dark:text-slate-300">
+                            {t.reason}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
                 {filteredTrades.length > 250 && (

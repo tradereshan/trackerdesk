@@ -32,7 +32,13 @@ import { MACRO_NAME } from '../services/symbols';
 import { useAppData } from '../contexts/AppDataContext';
 import { useGoogleSheets } from '../contexts/GoogleSheetsContext';
 import { usePublishPageSheet } from '../hooks/usePublishPageSheet';
-import { downloadLocal, readStorageJson, writeStorageJson } from '../utils/format';
+import {
+  DisplayCurrency,
+  downloadLocal,
+  fmtMoney as formatMoney,
+  readStorageJson,
+  writeStorageJson,
+} from '../utils/format';
 import { EnrichedHolding, RealizedExitItem } from '../utils/portfolioAnalytics';
 import {
   PortfolioBenchmarkTab,
@@ -88,16 +94,8 @@ function inferDefaults(rawSym: string): {
   return { source: 'nse', assetClass: 'Stock', currency: 'INR' };
 }
 
-function fmtMoney(val: number, cur: 'USD' | 'INR'): string {
-  const abs = Math.abs(val);
-  const dec = abs >= 1000 ? 2 : abs >= 1 ? 2 : 4;
-  const formatted = Math.abs(val).toLocaleString('en-US', {
-    minimumFractionDigits: dec,
-    maximumFractionDigits: dec,
-  });
-  const sign = val < 0 ? '-' : '';
-  return `${sign}${cur === 'INR' ? '₹' : '$'}${formatted}`;
-}
+const fmtMoney = (val: number, cur: DisplayCurrency): string =>
+  formatMoney(val, cur, { adaptive: true });
 
 export const PortfolioView: React.FC<PortfolioViewProps> = ({
   snapshotRows,

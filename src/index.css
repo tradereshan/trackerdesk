@@ -152,18 +152,31 @@
 .td-ticker-track {
   display: flex;
   width: max-content;
-  animation: td-marquee 120s linear infinite;
+  will-change: transform;
+  animation: td-marquee 140s linear infinite;
 }
 
 .td-ticker-track--compact {
-  animation-duration: 32s;
+  animation-duration: 110s;
 }
 
 .td-ticker-track--medium {
-  animation-duration: 68s;
+  animation-duration: 130s;
 }
 
-.td-ticker:hover .td-ticker-track {
+.td-ticker-track--breakout-compact {
+  animation-duration: 120s;
+}
+
+.td-ticker-track--breakout-medium {
+  animation-duration: 165s;
+}
+
+.td-ticker-track--breakout-wide {
+  animation-duration: 210s;
+}
+
+.td-ticker-row:hover .td-ticker-track {
   animation-play-state: paused;
 }
 

@@ -1,5 +1,5 @@
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, ChevronDown, ChevronUp } from 'lucide-react';
+import { ComponentType, LazyExoticComponent, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, ChevronDown, ChevronUp, Info, X } from 'lucide-react';
 import {
   Candle,
   CandlePatternGroupId,
@@ -13,7 +13,6 @@ import {
   SimPrefillTarget,
   SymbolMode,
   SymbolSource,
-  UnifiedNotification,
   ViewId,
   WorkspacePreset,
 } from './types';
@@ -64,7 +63,12 @@ import {
   evaluate,
   smcAnalyze,
 } from './utils/patterns';
-import { LiveTicker, SnapshotState } from './components/LiveTicker';
+import {
+  BottomBreakoutTicker,
+  LiveTickerController,
+  SnapshotState,
+  TopMarketTicker,
+} from './components/LiveTicker';
 import { GlobalSimAlertWatcher } from './components/GlobalSimAlertWatcher';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { NotificationCenterPopover } from './components/NotificationCenterPopover';
@@ -83,90 +87,112 @@ import { ChartContainer, ChartHandle } from './components/ChartContainer';
 import { useAppData } from './contexts/AppDataContext';
 import { GoogleSheetsProvider, useGoogleSheets } from './contexts/GoogleSheetsContext';
 import { usePublishPageSheet } from './hooks/usePublishPageSheet';
-import { isGlobalSoundMuted, setGlobalSoundMuted } from './utils/simAnalytics';
+import { useNotificationCenter } from './hooks/useNotificationCenter';
+import { usePersistedJson } from './hooks/usePersistedState';
 import { DEFAULT_SESSION_AXIS_MARKETS, GlobalSessionId } from './utils/marketSessions';
 import type { PageSheetTable } from './types';
 import type { MultiChartGridHandle } from './components/MultiChartGrid';
 import type { WhalePrintPoint } from './components/LiveOrderFlowCharts';
+import type { BacktestStrategyId, LastBacktestSnapshot } from './utils/backtestEngine';
+import type { ToolTab } from './components/TradingToolsView';
 
-const MultiChartGrid = lazy(() =>
+import { PriceForecastPanel } from './components/PriceForecastPanel';
+
+function lazyWithRetry<T extends ComponentType<any>>(
+  factory: () => Promise<{ default: T }>,
+  retries = 3
+): LazyExoticComponent<T> {
+  return lazy(async () => {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        return await factory();
+      } catch (err) {
+        lastErr = err;
+        if (attempt < retries) {
+          await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+        }
+      }
+    }
+    throw lastErr;
+  });
+}
+
+const MultiChartGrid = lazyWithRetry(() =>
   import('./components/MultiChartGrid').then((m) => ({ default: m.MultiChartGrid }))
 );
-const AnalysisLowerPanels = lazy(() =>
+const AnalysisLowerPanels = lazyWithRetry(() =>
   import('./components/ChartAnalysisPanels').then((m) => ({ default: m.AnalysisLowerPanels }))
 );
-const ChartSidePanels = lazy(() =>
+const ChartSidePanels = lazyWithRetry(() =>
   import('./components/ChartAnalysisPanels').then((m) => ({ default: m.ChartSidePanels }))
 );
-const ScoreGuideView = lazy(() =>
+const ScoreGuideView = lazyWithRetry(() =>
   import('./components/ChartAnalysisPanels').then((m) => ({ default: m.ScoreGuideView }))
 );
-const CryptoMarketsView = lazy(() =>
+const CryptoMarketsView = lazyWithRetry(() =>
   import('./components/CryptoMarketsView').then((m) => ({ default: m.CryptoMarketsView }))
 );
-const CoinInfoTab = lazy(() =>
+const CoinInfoTab = lazyWithRetry(() =>
   import('./components/CoinInfoTab').then((m) => ({ default: m.CoinInfoTab }))
 );
-const LiveOrderFlowCharts = lazy(() =>
+const LiveOrderFlowCharts = lazyWithRetry(() =>
   import('./components/LiveOrderFlowCharts').then((m) => ({ default: m.LiveOrderFlowCharts }))
 );
-const TvMarketView = lazy(() =>
+const TvMarketView = lazyWithRetry(() =>
   import('./components/TvMarketView').then((m) => ({ default: m.TvMarketView }))
 );
-const CorrelationMatrixView = lazy(() =>
+const CorrelationMatrixView = lazyWithRetry(() =>
   import('./components/CorrelationMatrixView').then((m) => ({ default: m.CorrelationMatrixView }))
 );
-const MarketNewsView = lazy(() =>
+const MarketNewsView = lazyWithRetry(() =>
   import('./components/MarketNewsView').then((m) => ({ default: m.MarketNewsView }))
 );
-const ForexCalendarView = lazy(() =>
+const ForexCalendarView = lazyWithRetry(() =>
   import('./components/ForexCalendarView').then((m) => ({ default: m.ForexCalendarView }))
 );
-const MacroRelationsView = lazy(() =>
+const MacroRelationsView = lazyWithRetry(() =>
   import('./components/MacroRelationsView').then((m) => ({ default: m.MacroRelationsView }))
 );
-const CryptoConsolidatedDashboardView = lazy(() =>
+const CryptoConsolidatedDashboardView = lazyWithRetry(() =>
   import('./components/CryptoConsolidatedDashboardView').then((m) => ({
     default: m.CryptoConsolidatedDashboardView,
   }))
 );
-const PriceForecastPanel = lazy(() =>
-  import('./components/PriceForecastPanel').then((m) => ({ default: m.PriceForecastPanel }))
-);
-const CryptoFuturesPulseCard = lazy(() =>
+const CryptoFuturesPulseCard = lazyWithRetry(() =>
   import('./components/CryptoFuturesPulseCard').then((m) => ({ default: m.CryptoFuturesPulseCard }))
 );
-const OptionChainView = lazy(() =>
+const OptionChainView = lazyWithRetry(() =>
   import('./components/OptionChainView').then((m) => ({ default: m.OptionChainView }))
 );
-const TickAnalysisView = lazy(() =>
+const TickAnalysisView = lazyWithRetry(() =>
   import('./components/TickAnalysisView').then((m) => ({ default: m.TickAnalysisView }))
 );
-const NseSuiteView = lazy(() =>
+const NseSuiteView = lazyWithRetry(() =>
   import('./components/NseSuiteView').then((m) => ({ default: m.NseSuiteView }))
 );
-const NseYahooToolsPanel = lazy(() =>
+const NseYahooToolsPanel = lazyWithRetry(() =>
   import('./components/StocksSuiteView').then((m) => ({ default: m.NseYahooToolsPanel }))
 );
-const StockSuiteTabStrip = lazy(() =>
+const StockSuiteTabStrip = lazyWithRetry(() =>
   import('./components/NseFinancialsDashboard').then((m) => ({ default: m.StockSuiteTabStrip }))
 );
-const StockScreenerView = lazy(() =>
+const StockScreenerView = lazyWithRetry(() =>
   import('./components/StockScreenerView').then((m) => ({ default: m.StockScreenerView }))
 );
-const PortfolioView = lazy(() =>
+const PortfolioView = lazyWithRetry(() =>
   import('./components/PortfolioView').then((m) => ({ default: m.PortfolioView }))
 );
-const VirtualTradeSimulatorView = lazy(() =>
+const VirtualTradeSimulatorView = lazyWithRetry(() =>
   import('./components/VirtualTradeSimulatorView').then((m) => ({ default: m.VirtualTradeSimulatorView }))
 );
-const TradingToolsView = lazy(() =>
+const TradingToolsView = lazyWithRetry(() =>
   import('./components/TradingToolsView').then((m) => ({ default: m.TradingToolsView }))
 );
-const StrategyBacktester = lazy(() =>
+const StrategyBacktester = lazyWithRetry(() =>
   import('./components/StrategyBacktester').then((m) => ({ default: m.StrategyBacktester }))
 );
-const GoogleSheetsSyncView = lazy(() =>
+const GoogleSheetsSyncView = lazyWithRetry(() =>
   import('./components/GoogleSheetsSyncView').then((m) => ({ default: m.GoogleSheetsSyncView }))
 );
 
@@ -213,7 +239,6 @@ const THEME_KEY = 'cd-theme';
 const SESSIONS_KEY = 'cd-session-defs-v2';
 const MULTI_SLOTS_KEY = 'trackerdesk-multichart-v1';
 const WORKSPACE_PRESETS_KEY = 'trackerdesk-workspace-presets-v1';
-const NOTIFICATIONS_KEY = 'trackerdesk-notifications-v1';
 
 const DEFAULT_CRYPTO_TF = '1h';
 
@@ -388,6 +413,21 @@ const DEFAULT_SETTINGS: ChartSettingsState = {
   volumeUnderlayOn: true,
   quickTfBar: true,
   chartTz: 'Asia/Kolkata',
+  yAxisMode: 'linear',
+  yAxisStep: 0,
+  yAxisSpan: 0,
+  yAxisGridOn: true,
+  showEmaRibbon: false,
+  showKama: false,
+  showChandelier: false,
+  showLinReg: false,
+  autoFibOn: false,
+  divergencesOn: false,
+  forecastOverlayOn: false,
+  chartRegimeHudOn: false,
+  showAvwap: false,
+  volAnalysisOn: false,
+  pvDivOn: false,
 };
 
 function readPrefs(): Record<string, unknown> {
@@ -411,30 +451,6 @@ function readMultiSlots(): MultiChartSlot[] {
     }));
   }
   return DEFAULT_MULTI_SLOTS.map((s) => ({ ...s }));
-}
-
-function playAlertBeep() {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const o = ctx.createOscillator();
-    const g = ctx.createGain();
-    o.type = 'sine';
-    o.frequency.value = 880;
-    g.gain.setValueAtTime(0.001, ctx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.08, ctx.currentTime + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.25);
-    o.connect(g);
-    g.connect(ctx.destination);
-    o.start();
-    o.stop(ctx.currentTime + 0.26);
-    setTimeout(() => ctx.close().catch(() => undefined), 350);
-  } catch {
-    // ignore
-  }
 }
 
 const CHART_VIEWS = new Set<ViewId>(['chart', 'nseDaily', 'yahooDaily', 'nseHist']);
@@ -636,9 +652,33 @@ function AppInner({
     hoverRevealControls: Boolean(initialPrefs.hoverRevealControls),
     volumeUnderlayOn: initialPrefs.volumeUnderlayOn === false ? false : true,
     quickTfBar: initialPrefs.quickTfBar === false ? false : true,
+    yAxisMode: initialPrefs.yAxisMode === 'log' ? 'log' : 'linear',
+    yAxisStep:
+      Number.isFinite(Number(initialPrefs.yAxisStep)) && Number(initialPrefs.yAxisStep) > 0
+        ? Number(initialPrefs.yAxisStep)
+        : 0,
+    yAxisSpan:
+      Number.isFinite(Number(initialPrefs.yAxisSpan)) && Number(initialPrefs.yAxisSpan) > 0
+        ? Number(initialPrefs.yAxisSpan)
+        : 0,
+    yAxisGridOn: initialPrefs.yAxisGridOn === false ? false : true,
+    showEmaRibbon: Boolean(initialPrefs.showEmaRibbon),
+    showKama: Boolean(initialPrefs.showKama),
+    showChandelier: Boolean(initialPrefs.showChandelier),
+    showLinReg: Boolean(initialPrefs.showLinReg),
+    autoFibOn: Boolean(initialPrefs.autoFibOn),
+    divergencesOn: Boolean(initialPrefs.divergencesOn),
+    forecastOverlayOn: Boolean(initialPrefs.forecastOverlayOn),
+    chartRegimeHudOn: Boolean(initialPrefs.chartRegimeHudOn),
+    showAvwap: Boolean(initialPrefs.showAvwap),
+    volAnalysisOn: Boolean(initialPrefs.volAnalysisOn),
+    pvDivOn: Boolean(initialPrefs.pvDivOn),
   }));
   const [sessions, setSessions] = useState<SessionDef[]>(readSessions);
   const [multiSlots, setMultiSlots] = useState<MultiChartSlot[]>(readMultiSlots);
+  const [forecastExpanded, setForecastExpanded] = useState<boolean>(() =>
+    readStorageJson<boolean>('cd-quant-forecast-open-v1', true)
+  );
 
   // Primary OHLCV series + loading / WS state
   const [candles, setCandles] = useState<Candle[]>([]);
@@ -668,71 +708,53 @@ function AppInner({
   const [cachedNseSymbols, setCachedNseSymbols] = useState<{ sym: string; name: string }[]>([]);
 
   const [alertsOpen, setAlertsOpen] = useState(false);
-  const [soundMuted, setSoundMuted] = useState<boolean>(() => isGlobalSoundMuted());
-  const [alertSound, setAlertSound] = useState<boolean>(() =>
-    isGlobalSoundMuted() ? false : Boolean(initialPrefs.alertSound ?? true)
-  );
-  const lastMacroSigRef = useRef<Set<string>>(new Set());
 
   const { simAlerts, toggleSimAlert, deleteSimAlert, addSimAlert } = useAppData();
+
+  // Compute macro radar signals from snapshot
+  const macroResult = useMemo(
+    () => computeMacroAlerts(snapshot.rows, snapshot.at),
+    [snapshot.rows, snapshot.at]
+  );
+  const snapshotStale = snapshot.at ? Date.now() - snapshot.at > 45000 : true;
+
+  const {
+    recentNotifications,
+    unreadNotificationCount,
+    macroOnlyAlertCount,
+    toasts,
+    pushToast,
+    dismissToast,
+    markAllRead,
+    clearNotifications,
+    soundMuted,
+    alertSound,
+    setAlertSound,
+    toggleGlobalMute,
+  } = useNotificationCenter({
+    macroSignals: macroResult.signals,
+    initialAlertSound: Boolean(initialPrefs.alertSound ?? true),
+  });
 
   const [cmdOpen, setCmdOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [presetsOpen, setPresetsOpen] = useState(false);
+  const [requestedBacktestStrategy, setRequestedBacktestStrategy] = useState<BacktestStrategyId | null>(null);
+  const [requestedToolTab, setRequestedToolTab] = useState<ToolTab | null>(null);
+  const [pendingMonteCarlo, setPendingMonteCarlo] = useState<LastBacktestSnapshot | null>(null);
 
-  const [customPresets, setCustomPresets] = useState<WorkspacePreset[]>(() => {
-    const saved = readStorageJson<unknown>(WORKSPACE_PRESETS_KEY, []);
-    return Array.isArray(saved) ? (saved as WorkspacePreset[]) : [];
-  });
+  const [customPresets, setCustomPresets] = usePersistedJson<WorkspacePreset[]>(
+    WORKSPACE_PRESETS_KEY,
+    [],
+    {
+      deserialize: (saved) => (Array.isArray(saved) ? (saved as WorkspacePreset[]) : []),
+    }
+  );
   const allPresets = useMemo(
     () => [...customPresets, ...STARTER_WORKSPACE_PRESETS],
     [customPresets]
   );
 
-  const [notifications, setNotifications] = useState<UnifiedNotification[]>(() => {
-    const saved = readStorageJson<unknown>(NOTIFICATIONS_KEY, []);
-    return Array.isArray(saved) ? (saved as UnifiedNotification[]) : [];
-  });
-
-  useEffect(() => {
-    writeStorageJson(NOTIFICATIONS_KEY, notifications.slice(0, 60));
-  }, [notifications]);
-
-  const appendNotification = useCallback(
-    (
-      category: UnifiedNotification['category'],
-      message: string,
-      symbol?: string,
-      source?: SymbolSource
-    ) => {
-      setNotifications((prev) => [
-        {
-          id: `n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          category,
-          message,
-          symbol,
-          source,
-          atMs: Date.now(),
-          read: false,
-        },
-        ...prev.slice(0, 59),
-      ]);
-    },
-    []
-  );
-
-  const toggleGlobalMute = useCallback(() => {
-    setSoundMuted((prev) => {
-      const next = !prev;
-      setGlobalSoundMuted(next);
-      setAlertSound(!next);
-      return next;
-    });
-  }, []);
-
-  // Toast queue
-  const [toasts, setToasts] = useState<{ id: number; msg: string }[]>([]);
-  const toastIdRef = useRef(0);
   const chartRef = useRef<ChartHandle>(null);
   const multiChartRef = useRef<MultiChartGridHandle>(null);
 
@@ -748,36 +770,6 @@ function AppInner({
       return prints;
     });
   }, []);
-
-  const pushToast = useCallback(
-    (msg: string) => {
-      const id = ++toastIdRef.current;
-      setToasts((prev) => [...prev.slice(-3), { id, msg }]);
-      setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 3800);
-
-      const low = msg.toLowerCase();
-      if (low.startsWith('price alert:')) {
-        appendNotification('price', msg);
-      } else if (low.includes('breakout') || low.includes('crossed')) {
-        appendNotification('breakout', msg);
-        if (alertSoundRef.current && !isGlobalSoundMuted()) {
-          playAlertBeep();
-        }
-      } else if (
-        low.startsWith('auto-closed') ||
-        low.startsWith('filled ') ||
-        low.startsWith('tp1 ') ||
-        low.startsWith('scaled out') ||
-        low.startsWith('placed ') ||
-        low.startsWith('executed ')
-      ) {
-        appendNotification('simulator', msg);
-      }
-    },
-    [appendNotification]
-  );
 
   // Theme class sync (useLayoutEffect ensures DOM classes update before child chart effects read CSS variables)
   useLayoutEffect(() => {
@@ -884,6 +876,21 @@ function AppInner({
         volumeUnderlayOn: settings.volumeUnderlayOn,
         quickTfBar: settings.quickTfBar,
         chartTz: settings.chartTz,
+        yAxisMode: settings.yAxisMode,
+        yAxisStep: settings.yAxisStep,
+        yAxisSpan: settings.yAxisSpan,
+        yAxisGridOn: settings.yAxisGridOn,
+        showEmaRibbon: settings.showEmaRibbon,
+        showKama: settings.showKama,
+        showChandelier: settings.showChandelier,
+        showLinReg: settings.showLinReg,
+        autoFibOn: settings.autoFibOn,
+        divergencesOn: settings.divergencesOn,
+        forecastOverlayOn: settings.forecastOverlayOn,
+        chartRegimeHudOn: settings.chartRegimeHudOn,
+        showAvwap: settings.showAvwap,
+        volAnalysisOn: settings.volAnalysisOn,
+        pvDivOn: settings.pvDivOn,
         alertSound,
       });
     }, 250);
@@ -1059,77 +1066,91 @@ function AppInner({
     };
   }, []);
 
-  // Derived technical analysis & indicators (computed from analysisCandles to keep live ticks lag-free)
-  const needHa = showMainChart && settings.ctype === 'ha';
-  const needBb = showMainChart && settings.bbOn && !settings.cleanChart;
+  // Derived technical analysis & indicators: only compute heavy pipelines required by active overlays, panels, or open forecast
+  const hasAnalysisBars = showMainChart && analysisCandles.length > 0;
+  const panelsVisible = hasAnalysisBars && !settings.cleanChart;
+  const needForecastPanel = hasAnalysisBars && forecastExpanded;
+  const needForecastOnChart =
+    panelsVisible && (Boolean(settings.forecastOverlayOn) || Boolean(settings.chartRegimeHudOn));
+  const needVolDivOnChart =
+    panelsVisible &&
+    (Boolean(settings.divergencesOn) || Boolean(settings.volAnalysisOn) || Boolean(settings.pvDivOn));
+  const needPriceStudyLines =
+    Boolean(settings.ema9_200) ||
+    Boolean(settings.showEmaRibbon) ||
+    Boolean(settings.showSMA) ||
+    Boolean(settings.showHMA) ||
+    Boolean(settings.showKama) ||
+    Boolean(settings.showVWMA) ||
+    Boolean(settings.showVWAP) ||
+    Boolean(settings.showAvwap) ||
+    Boolean(settings.showVwapBands) ||
+    Boolean(settings.showPSAR) ||
+    Boolean(settings.showPivots) ||
+    Boolean(settings.showIchi) ||
+    Boolean(settings.showST) ||
+    Boolean(settings.showChandelier) ||
+    Boolean(settings.showLinReg) ||
+    Boolean(settings.showKC) ||
+    Boolean(settings.showDC);
+  const needAnyPaneStudy =
+    Boolean(settings.panes && settings.panes.length > 0) ||
+    Boolean(settings.pane && settings.pane !== 'none');
+
+  const needHa = hasAnalysisBars && settings.ctype === 'ha';
+  const needBb = hasAnalysisBars && settings.bbOn && !settings.cleanChart;
+  const needRes = hasAnalysisBars && (panelsVisible || needForecastPanel || Boolean(settings.ema));
+  const needEv = hasAnalysisBars && (panelsVisible || needForecastPanel);
+  const needInd =
+    hasAnalysisBars &&
+    (panelsVisible || needForecastPanel || needAnyPaneStudy || needForecastOnChart || needVolDivOnChart);
+  const needPriceInd =
+    hasAnalysisBars && (panelsVisible || needForecastPanel || needPriceStudyLines || needForecastOnChart);
+  const needSmc = hasAnalysisBars && (panelsVisible || needForecastPanel);
+  const needExtraStats = hasAnalysisBars && (panelsVisible || needForecastPanel);
+  const needMajorLevels = hasAnalysisBars && (panelsVisible || needForecastPanel);
+
   const haCandles = useMemo(
     () => (needHa ? heikin(analysisCandles) : []),
     [analysisCandles, needHa]
   );
   const bb = useMemo(
-    () => (needBb && analysisCandles.length ? boll(analysisCandles, 20, 2) : null),
+    () => (needBb ? boll(analysisCandles, 20, 2) : null),
     [analysisCandles, needBb]
   );
   const res = useMemo(
-    () => (showMainChart && analysisCandles.length ? analyze(analysisCandles) : null),
-    [analysisCandles, showMainChart]
+    () => (needRes ? analyze(analysisCandles) : null),
+    [analysisCandles, needRes]
   );
   const ev = useMemo(
-    () =>
-      showMainChart && analysisCandles.length && res
-        ? evaluate(analysisCandles, res, settings.patternCats)
-        : null,
-    [analysisCandles, res, settings.patternCats, showMainChart]
+    () => (needEv && res ? evaluate(analysisCandles, res, settings.patternCats) : null),
+    [analysisCandles, res, settings.patternCats, needEv]
   );
   const ind = useMemo(
-    () => (showMainChart && analysisCandles.length && res ? indicators(analysisCandles, res) : null),
-    [analysisCandles, res, showMainChart]
+    () => (needInd && res ? indicators(analysisCandles, res) : null),
+    [analysisCandles, res, needInd]
   );
   const priceInd = useMemo(
-    () =>
-      showMainChart && analysisCandles.length && res
-        ? priceIndicators(analysisCandles, res)
-        : null,
-    [analysisCandles, res, showMainChart]
+    () => (needPriceInd && res ? priceIndicators(analysisCandles, res) : null),
+    [analysisCandles, res, needPriceInd]
   );
   const smc = useMemo(
-    () => (showMainChart && analysisCandles.length && res ? smcAnalyze(analysisCandles, res) : null),
-    [analysisCandles, res, showMainChart]
+    () => (needSmc && res ? smcAnalyze(analysisCandles, res) : null),
+    [analysisCandles, res, needSmc]
   );
   const extraStats = useMemo(
-    () => (showMainChart && analysisCandles.length ? computeExtraStats(analysisCandles) : null),
-    [analysisCandles, showMainChart]
+    () => (needExtraStats ? computeExtraStats(analysisCandles) : null),
+    [analysisCandles, needExtraStats]
   );
   const majorLevels = useMemo(
     () =>
-      showMainChart && analysisCandles.length
+      needMajorLevels
         ? analyzeMajorVolatilityLevels(analysisCandles, res, extraStats, smc)
         : null,
-    [analysisCandles, res, extraStats, smc, showMainChart]
+    [analysisCandles, res, extraStats, smc, needMajorLevels]
   );
 
-  // Compute macro radar signals from snapshot
-  const macroResult = useMemo(
-    () => computeMacroAlerts(snapshot.rows, snapshot.at),
-    [snapshot.rows, snapshot.at]
-  );
-  const snapshotStale = snapshot.at ? Date.now() - snapshot.at > 45000 : true;
 
-  // Beep & log if a new macro alert appears
-  useEffect(() => {
-    const titles = new Set(macroResult.signals.map((s) => `${s.kind}:${s.title}`));
-    const newlyTriggered =
-      lastMacroSigRef.current.size > 0
-        ? macroResult.signals.filter((s) => !lastMacroSigRef.current.has(`${s.kind}:${s.title}`))
-        : [];
-    lastMacroSigRef.current = titles;
-    if (newlyTriggered.length > 0) {
-      newlyTriggered.forEach((s) => appendNotification('macro', `${s.title} — ${s.detail}`));
-      if (alertSound && !soundMuted) {
-        playAlertBeep();
-      }
-    }
-  }, [macroResult.signals, alertSound, soundMuted, appendNotification]);
 
   // Strictly manual NSE history loader
   const triggerNseLoad = useCallback(
@@ -1491,8 +1512,6 @@ function AppInner({
     }
   }, [candles, sym]);
 
-  const alertSoundRef = useRef(alertSound);
-  alertSoundRef.current = alertSound;
   const handleUpdateSettings = useCallback((patch: Partial<ChartSettingsState>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
@@ -1618,9 +1637,8 @@ function AppInner({
     [handleSelectSymbol]
   );
   const handleLiveBreakoutAlert = useCallback(
-    (msg: string) => {
-      pushToast(msg);
-      if (alertSoundRef.current && !isGlobalSoundMuted()) playAlertBeep();
+    (msg: string, meta?: { symbol: string; source: SymbolSource; isUpdate?: boolean }) => {
+      pushToast(msg, meta);
     },
     [pushToast]
   );
@@ -1820,8 +1838,8 @@ function AppInner({
         wsLabel={wsLabel}
         lastMessageAtRef={lastMessageAtRef}
         theme={theme}
-        macroAlertCount={macroResult.signals.length}
-        notificationCount={notifications.filter((n) => !n.read).length}
+        macroAlertCount={macroOnlyAlertCount}
+        notificationCount={unreadNotificationCount}
         soundMuted={soundMuted}
         sheetHasPending={hasPendingPush}
         hasChartControls={hasChartControls}
@@ -1850,6 +1868,9 @@ function AppInner({
         onToast={pushToast}
       />
 
+      {/* Top Moving Bar: Live Symbols & Market Prices */}
+      <TopMarketTicker onSelectSymbol={handleLiveTickerSelect} />
+
       {/* Left Navigation Drawer */}
       <NavigationDrawer
         open={drawerOpen}
@@ -1874,6 +1895,14 @@ function AppInner({
         onClose={() => setCmdOpen(false)}
         onSelectSymbol={(s, nextSrc) => handleSelectSymbol(s, nextSrc)}
         onSelectNav={(nextNav, nextView) => handleSelectNav(nextNav, nextView)}
+        onOpenBacktest={(strategyId) => {
+          setRequestedBacktestStrategy(strategyId || null);
+          handleSelectNav('tools', 'backtest');
+        }}
+        onOpenToolsTab={(toolTab) => {
+          setRequestedToolTab(toolTab);
+          handleSelectNav('tools', 'toolsCalc');
+        }}
         onApplyPreset={handleApplyPreset}
         onOpenPresetsModal={() => setPresetsOpen(true)}
         onOpenNotifications={() => setNotifOpen(true)}
@@ -1920,16 +1949,14 @@ function AppInner({
       {/* Unified Alert & Notification Center */}
       <NotificationCenterPopover
         open={notifOpen}
-        notifications={notifications}
+        notifications={recentNotifications}
         macroSignals={macroResult.signals}
         armedAlerts={simAlerts}
         soundMuted={soundMuted}
         onClose={() => setNotifOpen(false)}
         onToggleSoundMute={toggleGlobalMute}
-        onMarkAllRead={() =>
-          setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
-        }
-        onClearHistory={() => setNotifications([])}
+        onMarkAllRead={markAllRead}
+        onClearHistory={clearNotifications}
         onToggleArmedAlert={toggleSimAlert}
         onDeleteArmedAlert={deleteSimAlert}
         onSelectSymbol={(s, nextSrc) => handleSelectSymbol(s, nextSrc)}
@@ -2166,6 +2193,7 @@ function AppInner({
                     dataSource={dataSource}
                     theme={theme}
                     candles={effectiveCandles}
+                    analysisCandles={analysisCandles}
                     totalCandlesCount={candles.length}
                     haCandles={haCandles}
                     bb={bb}
@@ -2284,11 +2312,15 @@ function AppInner({
                       candles={analysisCandles}
                       res={res}
                       ev={ev}
+                      ind={ind}
+                      priceInd={priceInd}
                       smc={smc}
                       minScore={settings.minScore}
                       patternCats={settings.patternCats}
                       selectedBarIdx={activeSelectedBarIdx}
                       theme={theme}
+                      settings={settings}
+                      onUpdateSettings={handleUpdateSettings}
                       onFocusSignal={handleFocusSignal}
                       onSelectTf={handleChangeTf}
                     />
@@ -2300,6 +2332,7 @@ function AppInner({
             {/* Quantitative Price Forecast directly below chart */}
             <PriceForecastPanel
               sym={sym}
+              src={src}
               tf={tf}
               candles={analysisCandles}
               res={res}
@@ -2309,6 +2342,14 @@ function AppInner({
               smc={smc}
               extraStats={extraStats}
               majorLevels={majorLevels}
+              expanded={forecastExpanded}
+              onExpandedChange={setForecastExpanded}
+              onSimulateSymbol={(prefill) => {
+                setSimInitialTarget(prefill);
+                handleSelectNav('tools', 'simulator');
+              }}
+              onOpenBacktest={() => handleSelectNav('tools', 'backtest')}
+              onToast={pushToast}
             />
 
             {!settings.cleanChart && page === 'chart' && src === 'bn' && (
@@ -2603,11 +2644,18 @@ function AppInner({
             activeSym={sym}
             activeSrc={src}
             activeMarket={dataSource}
+            activeTf={tf}
+            initialStrategyId={requestedBacktestStrategy}
             theme={theme}
             onSelectSymbol={handleSelectSymbol}
             onSimulateSymbol={(prefill) => {
               setSimInitialTarget(prefill);
               handleSelectNav('tools', 'simulator');
+            }}
+            onOpenMonteCarlo={(snap) => {
+              setPendingMonteCarlo(snap);
+              setRequestedToolTab('monteCarlo');
+              handleSelectNav('tools', 'toolsCalc');
             }}
             onToast={pushToast}
           />
@@ -2620,13 +2668,17 @@ function AppInner({
             activeSym={sym}
             activeSrc={src}
             activeMarket={dataSource}
+            activeTf={tf}
             activeCandles={candles}
+            requestedTab={requestedToolTab}
+            pendingMonteCarlo={pendingMonteCarlo}
             theme={theme}
             onSelectSymbol={handleSelectSymbol}
             onSimulateSymbol={(prefill) => {
               setSimInitialTarget(prefill);
               handleSelectNav('tools', 'simulator');
             }}
+            onConsumeRequestedTab={() => setRequestedToolTab(null)}
             onToast={pushToast}
           />
         )}
@@ -2634,12 +2686,14 @@ function AppInner({
       </main>
       </div>
 
-      {/* Bottom Live Market Ticker + Global Price Alert Monitor */}
-      <GlobalSimAlertWatcher snapshotRows={snapshot.rows} onToast={pushToast} />
-      <LiveTicker
+      {/* Bottom Near-Breakout Target Moving Bar + Headless Ticker Controller + Price Alert Monitor */}
+      <LiveTickerController
         onSnapshot={setSnapshot}
-        onSelectSymbol={handleLiveTickerSelect}
         onBreakoutAlert={handleLiveBreakoutAlert}
+      />
+      <GlobalSimAlertWatcher snapshotRows={snapshot.rows} onToast={pushToast} />
+      <BottomBreakoutTicker
+        onSelectSymbol={handleLiveTickerSelect}
         onOpenMacroRelations={() => handleSelectNav('tv', 'macroRelations')}
       />
 
@@ -2660,14 +2714,23 @@ function AppInner({
 
       {/* Subtle Toast Stack (replaces window.alert / native dialogs) */}
       {toasts.length > 0 && (
-        <div className="fixed bottom-10 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
+        <div className="fixed bottom-10 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none" aria-live="polite">
           {toasts.map((t) => (
             <div
               key={t.id}
-              className="pointer-events-auto px-3.5 py-2.5 rounded-xl border border-[var(--line-strong)] bg-[var(--card)] shadow-xl text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center gap-2"
+              role="status"
+              className="pointer-events-auto pl-3 pr-2 py-2.5 rounded-xl border border-[var(--line-strong)] bg-[var(--card)] shadow-xl text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center gap-2"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0" />
-              <span>{t.msg}</span>
+              <Info className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+              <span className="flex-1 leading-snug">{t.msg}</span>
+              <button
+                type="button"
+                onClick={() => dismissToast(t.id)}
+                aria-label="Dismiss notification"
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
             </div>
           ))}
         </div>

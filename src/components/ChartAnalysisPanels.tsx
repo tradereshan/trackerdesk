@@ -36,7 +36,11 @@ import { BROKERS_UPDATED_EVENT } from '../utils/brokerConfig';
 import { useAppData } from '../contexts/AppDataContext';
 import { NORMAL_TFS, NSE_TFS, TFS } from '../services/symbols';
 import { loadKlines } from '../services/marketApi';
-import { fmtT, fp, grade, sgn } from '../utils/format';
+import { fmtT, fp, fv, grade, sgn } from '../utils/format';
+import { PaneId, PaneIndicators, PriceIndicatorLines } from '../utils/indicators';
+import { computeQuantPriceForecast } from '../utils/priceForecast';
+import { computeChartVolumeAnalysis, detectPriceVolDivergences } from '../utils/chartQuantOverlay';
+import { ChartSettingsState } from './Toolbar';
 import { AdvancedStatsCard } from './AdvancedStatsCard';
 
 function dirColorCls(dir: number) {
@@ -587,11 +591,15 @@ interface ChartSidePanelsProps {
   candles: Candle[];
   res: AnalyzeResult | null;
   ev: EvalResult | null;
+  ind?: PaneIndicators | null;
+  priceInd?: PriceIndicatorLines | null;
   smc: SmcData | null;
   minScore: number;
   patternCats: Record<PatternCategory, boolean>;
   selectedBarIdx: number | null;
   theme: 'slate' | 'paper';
+  settings?: ChartSettingsState;
+  onUpdateSettings?: (patch: Partial<ChartSettingsState>) => void;
   onFocusSignal: (barIdx: number) => void;
   onSelectTf?: (tf: string) => void;
 }
@@ -604,11 +612,15 @@ export const ChartSidePanels: React.FC<ChartSidePanelsProps> = React.memo(({
   candles,
   res,
   ev,
+  ind = null,
+  priceInd = null,
   smc,
   minScore,
   patternCats,
   selectedBarIdx,
   theme,
+  settings,
+  onUpdateSettings,
   onFocusSignal,
   onSelectTf,
 }) => {
@@ -760,6 +772,40 @@ export const ChartSidePanels: React.FC<ChartSidePanelsProps> = React.memo(({
     return computeConfluence(candles, res, smc);
   }, [candles, res, smc]);
 
+  const sideQuant = useMemo(() => {
+    if (candles.length < 18) return null;
+    return computeQuantPriceForecast({
+      symbol: sym,
+      tf,
+      horizon: 'swing',
+      candles,
+      res,
+      ev,
+      ind,
+      priceInd,
+      smc,
+      extraStats: null,
+      majorLevels: null,
+      includeValidation: false,
+    });
+  }, [sym, tf, candles, res, ev, ind, priceInd, smc]);
+
+  const sideVol = useMemo(() => computeChartVolumeAnalysis(candles, ind), [candles, ind]);
+
+  const sidePvDiv = useMemo(() => detectPriceVolDivergences(candles, ind), [candles, ind]);
+
+  const cLastIdx = candles.length - 1;
+  const erVal = cLastIdx >= 0 && ind?.er ? ind.er[cLastIdx] : null;
+  const r2Val = cLastIdx >= 0 && ind?.linregR2 ? ind.linregR2[cLastIdx] : null;
+  const slopePct = cLastIdx >= 0 && ind?.linregSlopePct ? ind.linregSlopePct[cLastIdx] : null;
+  const zVal = cLastIdx >= 0 && ind?.zscore ? ind.zscore[cLastIdx] : null;
+  const bbwVal = cLastIdx >= 0 && ind?.bbw ? ind.bbw[cLastIdx] : null;
+  const elderNet = cLastIdx >= 0 && ind?.elderNet ? ind.elderNet[cLastIdx] : null;
+  const chandelierDir =
+    cLastIdx >= 0 && priceInd?.chandelierDir ? priceInd.chandelierDir[cLastIdx] : null;
+  const chandelierStop =
+    cLastIdx >= 0 && priceInd?.chandelier ? priceInd.chandelier[cLastIdx] : null;
+
   return (
     <aside className="space-y-3">
       {/* Composite Bias */}
@@ -814,6 +860,520 @@ export const ChartSidePanels: React.FC<ChartSidePanelsProps> = React.memo(({
           </div>
         </div>
       </section>
+
+      {/* Live Chart Technicals, 24-Indicator Consensus & Quick Overlays */}
+      {sideQuant && (
+        <section className="td-card p-3.5 space-y-2.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Chart Quant &amp; Oscillators
+            </h3>
+            <span
+              className={`font-mono text-[11px] font-bold ${
+                sideQuant.bias === 'BULLISH'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : sideQuant.bias === 'BEARISH'
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              {sideQuant.bias} · {sideQuant.confidencePct}%
+            </span>
+          </div>
+
+          {/* 24-Indicator Consensus Bar */}
+          {(() => {
+            const ic = sideQuant.indicatorSummary;
+            const tot = Math.max(1, ic.totalCount);
+            const bullW = (ic.bullishCount / tot) * 200;
+            const neuW = (ic.neutralCount / tot) * 200;
+            const bearW = Math.max(0, 200 - bullW - neuW);
+            return (
+              <div className="space-y-1">
+                <svg viewBox="0 0 200 6" className="w-full h-1.5 rounded-full overflow-hidden">
+                  <rect x="0" y="0" width={bullW} height="6" fill="#10b981" />
+                  <rect x={bullW} y="0" width={neuW} height="6" fill="#f59e0b" />
+                  <rect x={bullW + neuW} y="0" width={bearW} height="6" fill="#ef4444" />
+                </svg>
+                <div className="flex items-center justify-between font-mono text-[10.5px] tabular-nums">
+                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                    {ic.bullishCount} Buy
+                  </span>
+                  <span className="text-slate-400">{ic.neutralCount} Neut</span>
+                  <span className="text-rose-500 font-semibold">{ic.bearishCount} Sell</span>
+                </div>
+                <div className="grid grid-cols-3 gap-1 pt-0.5 text-[10px] font-mono">
+                  <div className="rounded bg-slate-50 dark:bg-slate-900/70 px-1.5 py-1">
+                    <div className="text-slate-400">MA</div>
+                    <div className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                      {ic.maVerdict}
+                    </div>
+                  </div>
+                  <div className="rounded bg-slate-50 dark:bg-slate-900/70 px-1.5 py-1">
+                    <div className="text-slate-400">Osc</div>
+                    <div className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                      {ic.oscVerdict}
+                    </div>
+                  </div>
+                  <div className="rounded bg-slate-50 dark:bg-slate-900/70 px-1.5 py-1">
+                    <div className="text-slate-400">Flow</div>
+                    <div className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                      {ic.flowVerdict}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Quantitative Readouts */}
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800/80 text-[11px] font-mono tabular-nums">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Regime</span>
+              <span className="font-semibold text-slate-700 dark:text-slate-200 truncate max-w-[115px]">
+                {sideQuant.situation.regime}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">{sideQuant.htfAlignment.tfLabel} Bias</span>
+              <span
+                className={`font-semibold ${
+                  sideQuant.htfAlignment.trendBias === 'BULLISH'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : sideQuant.htfAlignment.trendBias === 'BEARISH'
+                      ? 'text-rose-500'
+                      : 'text-slate-500'
+                }`}
+              >
+                {sideQuant.htfAlignment.trendBias}
+              </span>
+            </div>
+            {r2Val != null && slopePct != null && (
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">LinReg R²</span>
+                <span className="font-semibold text-slate-700 dark:text-slate-200">
+                  {r2Val.toFixed(0)}% ({slopePct >= 0 ? '+' : ''}
+                  {slopePct.toFixed(2)}%)
+                </span>
+              </div>
+            )}
+            {erVal != null && (
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Kaufman ER</span>
+                <span
+                  className={`font-semibold ${
+                    erVal >= 45
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : erVal <= 20
+                        ? 'text-amber-500'
+                        : 'text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {erVal.toFixed(0)}%
+                </span>
+              </div>
+            )}
+            {zVal != null && (
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Z-Score (20)</span>
+                <span
+                  className={`font-semibold ${
+                    zVal >= 1.8
+                      ? 'text-rose-500'
+                      : zVal <= -1.8
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {zVal >= 0 ? '+' : ''}
+                  {zVal.toFixed(2)}σ
+                </span>
+              </div>
+            )}
+            {bbwVal != null && (
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">BB Width</span>
+                <span className="font-semibold text-slate-700 dark:text-slate-200">
+                  {bbwVal.toFixed(2)}%
+                </span>
+              </div>
+            )}
+            {elderNet != null && (
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Elder-Ray</span>
+                <span
+                  className={`font-semibold ${
+                    elderNet >= 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-500'
+                  }`}
+                >
+                  {elderNet >= 0 ? 'Bull Net' : 'Bear Net'}
+                </span>
+              </div>
+            )}
+            {chandelierDir != null && chandelierStop != null && (
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Chandelier</span>
+                <span
+                  className={`font-semibold ${
+                    chandelierDir > 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-500'
+                  }`}
+                >
+                  {fp(chandelierStop)}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Divergence & 1σ Expected Move */}
+          <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 space-y-1 text-[10.5px] font-mono">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-400">Divergence</span>
+              <span
+                className={`font-semibold truncate ${
+                  sideQuant.divergence.kind === 'None'
+                    ? 'text-slate-500'
+                    : sideQuant.divergence.strength >= 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-500'
+                }`}
+              >
+                {sideQuant.divergence.kind === 'None'
+                  ? 'None active'
+                  : `${sideQuant.divergence.kind} (${sideQuant.divergence.oscillator})`}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-400">1σ Move Cone</span>
+              <span className="font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                {fp(sideQuant.expectedMove.oneSigmaLow)} – {fp(sideQuant.expectedMove.oneSigmaHigh)} (±
+                {sideQuant.expectedMove.oneSigmaPct.toFixed(1)}%)
+              </span>
+            </div>
+          </div>
+
+          {/* 1-Click On-Chart Indicator & Analysis Shortcuts */}
+          {settings && onUpdateSettings && (
+            <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap gap-1">
+              {(
+                [
+                  ['forecastOverlayOn', 'Fcst Cone'],
+                  ['chartRegimeHudOn', 'Chart HUD'],
+                  ['autoFibOn', 'Auto Fib'],
+                  ['divergencesOn', 'Divergences'],
+                  ['showEmaRibbon', 'EMA Ribbon'],
+                  ['showChandelier', 'Chandelier'],
+                  ['showLinReg', 'LinReg Ch'],
+                ] as const
+              ).map(([key, label]) => {
+                const active = !!settings[key];
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        cleanChart: false,
+                        [key]: !active,
+                      })
+                    }
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'border-blue-500/40 bg-blue-600 text-white'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-blue-400'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Volume Intelligence & Buy/Sell Pressure Card */}
+      {sideVol && (
+        <section className="td-card p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Volume Intelligence
+            </h3>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                sideVol.rvolTier === 'Climax'
+                  ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                  : sideVol.rvolTier === 'High'
+                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                    : sideVol.rvolTier === 'Dry'
+                      ? 'bg-slate-200/70 dark:bg-slate-800 text-slate-500'
+                      : 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-400'
+              }`}
+            >
+              {sideVol.regimeLabel}
+            </span>
+          </div>
+
+          {/* 20-bar Buy vs Sell Volume Pressure SVG Split Bar */}
+          {(() => {
+            const buyWidth = Math.max(0, Math.min(200, Math.round((sideVol.buyVolPct / 100) * 200)));
+            const sellWidth = Math.max(0, 200 - buyWidth);
+            return (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
+                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                    {sideVol.buyVolPct.toFixed(1)}% Buy
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    Δ20 {sideVol.netDelta20 >= 0 ? '+' : ''}
+                    {fv(sideVol.netDelta20)}
+                  </span>
+                  <span className="text-rose-500 font-semibold">
+                    {sideVol.sellVolPct.toFixed(1)}% Sell
+                  </span>
+                </div>
+                <svg
+                  viewBox="0 0 200 6"
+                  className="w-full h-1.5 rounded-full overflow-hidden block"
+                  preserveAspectRatio="none"
+                >
+                  <rect x="0" y="0" width={buyWidth} height="6" fill="#10b981" />
+                  <rect x={buyWidth} y="0" width={sellWidth} height="6" fill="#ef4444" />
+                </svg>
+              </div>
+            );
+          })()}
+
+          {/* Volume Levels & Flow Readout Grid */}
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px] font-mono tabular-nums pt-0.5">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">RVOL (20)</span>
+              <span
+                className={`font-semibold ${
+                  sideVol.rvolTier === 'Climax'
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : sideVol.rvolTier === 'High'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                {sideVol.rvolNow.toFixed(2)}× ({sideVol.rvolTier})
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">CVD Trend</span>
+              <span
+                className={`font-semibold ${
+                  sideVol.cvdTrend === 'Rising' || sideVol.cvdTrend === 'Bull Div'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-500'
+                }`}
+              >
+                {sideVol.cvdTrend}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Vol POC</span>
+              <span className="font-semibold text-cyan-600 dark:text-cyan-400">
+                {fp(sideVol.pocPrice)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Top HVN</span>
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                {sideVol.hvnPrices[0] != null ? fp(sideVol.hvnPrices[0]) : '—'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">LVN Pocket</span>
+              <span className="font-semibold text-amber-600 dark:text-amber-400">
+                {sideVol.lvnPrice != null ? fp(sideVol.lvnPrice) : '—'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Climax 30b</span>
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                {sideVol.climaxCount30} bars
+              </span>
+            </div>
+          </div>
+
+          {/* Price–Volume Divergence Tracker (CVD / OBV / Swing Vol Exhaustion) */}
+          {sidePvDiv && (() => {
+            const clampedSpread = Math.max(-3, Math.min(3, sidePvDiv.spreadSigma));
+            const pctFromCenter = Math.abs(clampedSpread) / 3;
+            const barW = Math.max(2, Math.round(pctFromCenter * 96));
+            const barX = clampedSpread >= 0 ? 100 : 100 - barW;
+            const barCol =
+              sidePvDiv.bias === 'bull'
+                ? '#06b6d4'
+                : sidePvDiv.bias === 'bear'
+                  ? '#f43f5e'
+                  : '#64748b';
+            const badgeCls =
+              sidePvDiv.bias === 'bull'
+                ? 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-400'
+                : sidePvDiv.bias === 'bear'
+                  ? 'bg-rose-500/15 text-rose-500'
+                  : 'bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400';
+            const recentSegs = sidePvDiv.segments.slice(-2).reverse();
+            return (
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Price–Vol Divergence
+                  </span>
+                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${badgeCls}`}>
+                    {sidePvDiv.statusLabel}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between text-[10.5px] font-mono tabular-nums">
+                  <span className="text-slate-400">
+                    Spread{' '}
+                    <span
+                      className={`font-semibold ${
+                        sidePvDiv.spreadSigma >= 0.8
+                          ? 'text-cyan-600 dark:text-cyan-400'
+                          : sidePvDiv.spreadSigma <= -0.8
+                            ? 'text-rose-500'
+                            : 'text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      {sidePvDiv.spreadSigma >= 0 ? '+' : ''}
+                      {sidePvDiv.spreadSigma.toFixed(2)}σ
+                    </span>
+                  </span>
+                  <span className="text-slate-400">
+                    Corr{' '}
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      {sidePvDiv.priceVolCorr >= 0 ? '+' : ''}
+                      {sidePvDiv.priceVolCorr.toFixed(2)}
+                    </span>
+                  </span>
+                </div>
+
+                <svg
+                  viewBox="0 0 200 6"
+                  className="w-full h-1.5 rounded-full overflow-hidden block bg-slate-100 dark:bg-slate-800"
+                  preserveAspectRatio="none"
+                >
+                  <rect x="99" y="0" width="2" height="6" fill="#94a3b8" opacity="0.45" />
+                  <rect x={barX} y="0" width={barW} height="6" fill={barCol} />
+                </svg>
+
+                <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                  {sidePvDiv.summaryDetail}
+                </div>
+
+                {recentSegs.length > 0 && (
+                  <div className="space-y-1 pt-0.5">
+                    {recentSegs.map((seg, idx) => {
+                      const barsAgo = Math.max(0, candles.length - 1 - seg.i2);
+                      return (
+                        <div
+                          key={`${seg.i1}-${seg.i2}-${idx}`}
+                          className="flex items-center justify-between gap-2 text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-50 dark:bg-slate-900/70 border border-slate-100 dark:border-slate-800"
+                        >
+                          <span
+                            className={`font-semibold truncate ${
+                              seg.driver === 'VOL EXH'
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : seg.bullish
+                                  ? 'text-cyan-600 dark:text-cyan-400'
+                                  : 'text-rose-500'
+                            }`}
+                          >
+                            {seg.tag}
+                          </span>
+                          <span className="text-slate-400 shrink-0 tabular-nums">
+                            {fp(seg.p2)} · {barsAgo}b ago
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* 1-Click Volume Overlays & Lower Study Panes */}
+          {settings && onUpdateSettings && (
+            <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap gap-1">
+              {(
+                [
+                  ['pvDivOn', 'PV Div Chart'],
+                  ['volAnalysisOn', 'Climax & HVN'],
+                  ['vpOn', 'Vol Profile'],
+                  ['showAvwap', 'Anchored VWAP'],
+                ] as const
+              ).map(([key, label]) => {
+                const active = !!settings[key];
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        cleanChart: false,
+                        [key]: !active,
+                      })
+                    }
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'border-cyan-500/40 bg-cyan-600 text-white'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-cyan-400'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+              {(
+                [
+                  ['pvdiv', 'PV Div Pane'],
+                  ['rvol', 'RVOL Pane'],
+                  ['cvd', 'CVD Pane'],
+                  ['pvo', 'PVO Pane'],
+                ] as const
+              ).map(([paneId, label]) => {
+                const curPanes: PaneId[] = Array.isArray(settings.panes)
+                  ? settings.panes.filter((p) => p && p !== 'none')
+                  : settings.pane && settings.pane !== 'none'
+                    ? [settings.pane]
+                    : [];
+                const active = curPanes.includes(paneId);
+                return (
+                  <button
+                    key={paneId}
+                    type="button"
+                    onClick={() => {
+                      const nextPanes = active
+                        ? curPanes.filter((p) => p !== paneId)
+                        : [...curPanes.slice(-2), paneId];
+                      onUpdateSettings({
+                        panes: nextPanes,
+                        pane: nextPanes[0] || 'none',
+                      });
+                    }}
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'border-sky-500/40 bg-sky-600 text-white'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-sky-400'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Lower Timeframe (LTF) Verification & Effectiveness Score Card */}
       <PatternLtfEffectivenessCard

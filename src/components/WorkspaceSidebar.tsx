@@ -18,6 +18,8 @@ import { FastInfoRow, NavGroupId, SymbolSource, ViewId } from '../types';
 import { NAV_GROUPS, VIEW_LABELS } from '../services/symbols';
 import { getLiveGlobalSessions } from '../utils/marketSessions';
 import { useAppData } from '../contexts/AppDataContext';
+import { findSnapshotQuote, getUsdInrRate } from '../services/liveQuote';
+import { computeDailyPnlSummary } from '../utils/simAnalytics';
 
 export const NAV_GROUP_ICONS: Record<NavGroupId, React.ComponentType<{ className?: string }>> = {
   tv: Globe2,
@@ -112,7 +114,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = React.memo(
     onSelect,
     onSelectSymbol,
   }) => {
-    const { simTrades, simAlerts, watchlist } = useAppData();
+    const { simTrades, simAlerts, watchlist, simStartingCapitalUsd } = useAppData();
     const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
     useEffect(() => {
@@ -155,6 +157,18 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = React.memo(
       () => simAlerts.filter((a) => a.active).length,
       [simAlerts]
     );
+
+    const dailyPnl = useMemo(() => {
+      const usdInr = getUsdInrRate(snapshotRows);
+      return computeDailyPnlSummary({
+        trades: simTrades,
+        getOpenMarkPrice: (t) =>
+          findSnapshotQuote(t.symbol, t.source, snapshotRows)?.price ?? t.entryPrice,
+        startingCapitalUsd: simStartingCapitalUsd,
+        usdInr,
+        nowMs: minuteBucket * 60_000,
+      });
+    }, [simTrades, snapshotRows, simStartingCapitalUsd, minuteBucket]);
 
     const benchmarkQuotes = useMemo(() => {
       if (!snapshotRows.length) return [];
@@ -363,7 +377,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = React.memo(
                 </div>
               )}
 
-              {/* Active Desk Info: Symbol, Open Trades, Alerts, Watchlist */}
+              {/* Active Desk Info: Symbol, Today P&L, Open Trades, Alerts, Watchlist */}
               <div className="p-2.5 rounded-lg border border-[var(--line)] bg-slate-50/50 dark:bg-slate-900/35 space-y-1.5 mt-auto">
                 <div className="flex items-center justify-between text-[10px] font-mono">
                   <span className="text-slate-400 uppercase font-semibold">Desk</span>
@@ -371,6 +385,26 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = React.memo(
                     {sym} · {tf}
                   </span>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => onSelect('tools', 'simulator')}
+                  title={`Today Net P&L (IST): ${dailyPnl.todayNetPnlUsd >= 0 ? '+' : '-'}$${Math.abs(dailyPnl.todayNetPnlUsd).toFixed(2)} · Realized ${dailyPnl.todayRealizedUsd >= 0 ? '+' : '-'}$${Math.abs(dailyPnl.todayRealizedUsd).toFixed(2)} · Open net ${dailyPnl.todayOpenNetUsd >= 0 ? '+' : '-'}$${Math.abs(dailyPnl.todayOpenNetUsd).toFixed(2)} · Fees -$${dailyPnl.todayFeesUsd.toFixed(2)}`}
+                  className="w-full flex items-center justify-between px-1.5 py-1 rounded border border-slate-200/70 dark:border-slate-800 hover:bg-slate-200/50 dark:hover:bg-slate-800/70 cursor-pointer font-mono tabular-nums"
+                >
+                  <span className="text-[9.5px] uppercase text-slate-400 font-semibold">
+                    Today P&amp;L
+                  </span>
+                  <span
+                    className={`text-[11px] font-bold ${
+                      dailyPnl.todayNetPnlUsd >= 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {dailyPnl.todayNetPnlUsd >= 0 ? '+' : '-'}$
+                    {Math.abs(dailyPnl.todayNetPnlUsd).toFixed(2)}
+                  </span>
+                </button>
                 <div className="grid grid-cols-3 gap-1 pt-1 border-t border-slate-200/60 dark:border-slate-800 text-center font-mono">
                   <button
                     type="button"
@@ -455,8 +489,29 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = React.memo(
                 </span>
               </div>
 
-              {/* Compact Open Trades, Alerts & Watchlist Indicators */}
+              {/* Compact Today P&L, Open Trades, Alerts & Watchlist Indicators */}
               <div className="w-full flex flex-col items-center gap-1 mt-auto">
+                <button
+                  type="button"
+                  onClick={() => onSelect('tools', 'simulator')}
+                  title={`Today Net P&L (IST): ${dailyPnl.todayNetPnlUsd >= 0 ? '+' : '-'}$${Math.abs(dailyPnl.todayNetPnlUsd).toFixed(2)} (${dailyPnl.todayReturnPct >= 0 ? '+' : ''}${dailyPnl.todayReturnPct.toFixed(2)}%)`}
+                  className="w-full py-1 px-0.5 rounded-md border border-[var(--line)] hover:bg-slate-100 dark:hover:bg-slate-800/70 cursor-pointer flex flex-col items-center font-mono tabular-nums"
+                >
+                  <span className="text-[7.5px] uppercase text-slate-400 leading-none">Day</span>
+                  <span
+                    className={`text-[9px] font-bold leading-tight truncate max-w-full ${
+                      dailyPnl.todayNetPnlUsd >= 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {dailyPnl.todayNetPnlUsd >= 0 ? '+' : '-'}$
+                    {Math.abs(dailyPnl.todayNetPnlUsd) >= 1000
+                      ? `${(Math.abs(dailyPnl.todayNetPnlUsd) / 1000).toFixed(1)}k`
+                      : Math.abs(dailyPnl.todayNetPnlUsd).toFixed(0)}
+                  </span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => onSelect('tools', 'simulator')}

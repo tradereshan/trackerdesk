@@ -21,7 +21,7 @@ import {
   simulateBrokerTrade,
   writeActiveBrokerId,
 } from '../utils/brokerConfig';
-import { readStorageJson, writeStorageJson } from '../utils/format';
+import { fmtMoney, readStorageJson, writeStorageJson } from '../utils/format';
 
 interface BrokerMarginCalculatorProps {
   snapshotRows: FastInfoRow[];
@@ -33,13 +33,7 @@ const LOT_PRESETS = [0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1];
 const CAPITAL_PRESETS = [100, 250, 500, 1000, 5000];
 const CALC_PREFS_KEY = 'trackerdesk-margin-calc-prefs-v1';
 
-function fmtUsd(v: number, digits = 2): string {
-  if (!Number.isFinite(v)) return '$0.00';
-  return `$${v.toLocaleString('en-US', {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  })}`;
-}
+const fmtUsd = (v: number, digits = 2): string => fmtMoney(v, 'USD', { digits });
 
 export const BrokerMarginCalculator: React.FC<BrokerMarginCalculatorProps> = ({
   snapshotRows,

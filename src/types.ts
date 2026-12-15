@@ -398,6 +398,7 @@ export interface MacroSignal {
   kind: 'opportunity' | 'warning' | 'watch';
   title: string;
   detail: string;
+  atMs?: number;
 }
 
 export interface FastInfoRow {

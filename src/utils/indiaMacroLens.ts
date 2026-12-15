@@ -1,3 +1,5 @@
+import { indiaDayKey } from './format';
+
 export type IndiaPerspectiveSentiment = 'positive' | 'negative' | 'neutral';
 
 export interface IndiaPerspectiveEval {
@@ -146,7 +148,36 @@ export function evaluateIndiaPerspective(
     };
   }
 
-  // 5. Direct assets (Equities, Crypto, Gold, Silver, EUR/USD, GBP/USD, AUD/USD)
+  // 5. US Treasury Bond Yields (^TNX, US10Y, ^FVX, ^TYX)
+  // Higher bond yields increase opportunity cost & global borrowing stress (inverse headwind for Gold, Crypto & EM equities)
+  if (
+    s === '^TNX' ||
+    s === 'US10Y' ||
+    s === 'TVC:US10Y' ||
+    s === '^TYX' ||
+    s === '^FVX' ||
+    s === 'US30Y' ||
+    s === 'US05Y'
+  ) {
+    const inv = -chg;
+    const sent: IndiaPerspectiveSentiment =
+      inv > 0.15 ? 'positive' : inv < -0.15 ? 'negative' : 'neutral';
+    return {
+      isInvertedForIndia: true,
+      perspectiveLabel: 'Yield Impact',
+      effectivePct: inv,
+      sentiment: sent,
+      impactTag: inv > 0.25 ? 'Gold/Crypto ▲' : inv < -0.25 ? 'Gold/Crypto ▼' : undefined,
+      explanation:
+        chg > 0.15
+          ? `US Bond Yield rose +${chg.toFixed(2)}% -> Higher rates hurt Gold, Crypto & EM flows (Inverse Headwind)`
+          : chg < -0.15
+            ? `US Bond Yield fell ${chg.toFixed(2)}% -> Lower yields relieve pressure on Gold, Crypto & EM assets (Tailwind)`
+            : 'US Bond Yield steady (neutral macro cue)',
+    };
+  }
+
+  // 6. Direct assets (Equities, Crypto, Gold, Silver, EUR/USD, GBP/USD, AUD/USD)
   const sent: IndiaPerspectiveSentiment =
     chg > 0.01 ? 'positive' : chg < -0.01 ? 'negative' : 'neutral';
   return {
@@ -242,3 +273,229 @@ export function computeReturnRelationship(
     sampleCount: n,
   };
 }
+
+export interface MacroChainStep {
+  id: string;
+  stage: string;
+  driverLabel: string;
+  mechanism: string;
+  relationTag: string;
+  liveMoveLabel: string;
+  tone: 'positive' | 'negative' | 'neutral';
+  correlation: number;
+  linkStatus: 'Holding' | 'Diverging' | 'Flat';
+  sym?: string;
+  src?: 'bn' | 'yf' | 'nse';
+}
+
+function buildDailyReturnMap(bars: { t: number; c: number }[]): Map<string, number> {
+  const m = new Map<string, number>();
+  for (let i = 1; i < bars.length; i++) {
+    const prev = bars[i - 1].c;
+    const cur = bars[i].c;
+    if (prev > 0 && cur > 0) {
+      m.set(indiaDayKey(bars[i].t), ((cur - prev) / prev) * 100);
+    }
+  }
+  return m;
+}
+
+function pairCorrFromMaps(
+  aMap: Map<string, number>,
+  bMap: Map<string, number>,
+  expectedSign: 1 | -1
+): number {
+  const aArr: number[] = [];
+  const bArr: number[] = [];
+  for (const [ds, av] of aMap.entries()) {
+    const bv = bMap.get(ds);
+    if (bv != null && Number.isFinite(av) && Number.isFinite(bv)) {
+      aArr.push(av);
+      bArr.push(bv);
+    }
+  }
+  return computeReturnRelationship(bArr, aArr, expectedSign).correlation;
+}
+
+/**
+ * Evaluates the internal causal transmission chain:
+ * 1. Crude Oil (war/supply shock) -> Inflation & India Cost of Living
+ * 2. Inflation expectations -> US 10Y Bond Yield (^TNX)
+ * 3. US 10Y Yield (inverse) -> Gold & Crypto
+ * 4. US 10Y Yield / DXY -> Rupee & Imported Liquidity
+ */
+export function computeMacroCausalChain(params: {
+  crudeChgPct: number;
+  tnxChgPct: number;
+  dxyChgPct: number;
+  usdInrChgPct: number;
+  goldChgPct: number;
+  btcChgPct: number;
+  crudePrice: number;
+  tnxYieldPct: number;
+  crudeBars?: { t: number; c: number }[];
+  tnxBars?: { t: number; c: number }[];
+  dxyBars?: { t: number; c: number }[];
+  goldBars?: { t: number; c: number }[];
+  btcBars?: { t: number; c: number }[];
+  usdInrBars?: { t: number; c: number }[];
+}): MacroChainStep[] {
+  const {
+    crudeChgPct,
+    tnxChgPct,
+    dxyChgPct,
+    usdInrChgPct,
+    goldChgPct,
+    btcChgPct,
+    crudePrice,
+    tnxYieldPct,
+    crudeBars = [],
+    tnxBars = [],
+    dxyBars = [],
+    goldBars = [],
+    btcBars = [],
+    usdInrBars = [],
+  } = params;
+
+  const crudeRet = buildDailyReturnMap(crudeBars);
+  const tnxRet = buildDailyReturnMap(tnxBars);
+  const dxyRet = buildDailyReturnMap(dxyBars);
+  const goldRet = buildDailyReturnMap(goldBars);
+  const btcRet = buildDailyReturnMap(btcBars);
+  const inrRet = buildDailyReturnMap(usdInrBars);
+
+  const fmtPct = (v: number) =>
+    Number.isFinite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed(2)}%` : '—';
+
+  const checkLink = (
+    driverMove: number,
+    effectMove: number,
+    expectedSign: 1 | -1,
+    minThresh = 0.08
+  ): 'Holding' | 'Diverging' | 'Flat' => {
+    if (!Number.isFinite(driverMove) || !Number.isFinite(effectMove)) return 'Flat';
+    if (Math.abs(driverMove) < minThresh || Math.abs(effectMove) < minThresh) return 'Flat';
+    const prod = driverMove * effectMove;
+    if (expectedSign === 1) return prod > 0 ? 'Holding' : 'Diverging';
+    return prod < 0 ? 'Holding' : 'Diverging';
+  };
+
+  // Step 1: War/Supply -> Crude -> Inflation & Cost of Living
+  const crudeCorrTnx = pairCorrFromMaps(crudeRet, tnxRet, 1);
+  const crudePersp = evaluateIndiaPerspective('CL=F', crudeChgPct, true);
+  const step1: MacroChainStep = {
+    id: 'crude-inflation',
+    stage: '1. Energy & War Risk → Living Cost',
+    driverLabel: Number.isFinite(crudePrice) ? `WTI $${crudePrice.toFixed(2)}` : 'WTI Crude',
+    mechanism:
+      crudeChgPct > 0.1
+        ? 'Crude rising raises India fuel/freight bills, food-chain cost & imported inflation'
+        : crudeChgPct < -0.1
+          ? 'Crude softening cools India transport costs & CPI inflation expectations'
+          : 'Stable crude keeps energy cost-of-living pass-through muted',
+    relationTag: 'Crude ↑ → Inflation ↑',
+    liveMoveLabel: fmtPct(crudeChgPct),
+    tone: crudePersp.sentiment,
+    correlation: crudeCorrTnx,
+    linkStatus: checkLink(crudeChgPct, tnxChgPct, 1, 0.15),
+    sym: 'CL=F',
+    src: 'yf',
+  };
+
+  // Step 2: Inflation -> US 10Y Bond Yield (^TNX)
+  const tnxPersp = evaluateIndiaPerspective('^TNX', tnxChgPct, true);
+  const tnxCorrDxy = pairCorrFromMaps(tnxRet, dxyRet, 1);
+  const step2: MacroChainStep = {
+    id: 'inflation-yield',
+    stage: '2. Inflation → US 10Y Yield',
+    driverLabel: Number.isFinite(tnxYieldPct) ? `US 10Y ${tnxYieldPct.toFixed(2)}%` : 'US 10Y (^TNX)',
+    mechanism:
+      tnxChgPct > 0.15
+        ? 'Sticky inflation pushes bond yields higher, tightening global discount rates'
+        : tnxChgPct < -0.15
+          ? 'Falling bond yields signal easing rate pressure & cheaper capital'
+          : 'Bond market pricing steady Fed / inflation trajectory',
+    relationTag: 'Inflation ↑ → Yield ↑',
+    liveMoveLabel: fmtPct(tnxChgPct),
+    tone: tnxPersp.sentiment,
+    correlation: tnxCorrDxy,
+    linkStatus: checkLink(tnxChgPct, dxyChgPct, 1, 0.08),
+    sym: '^TNX',
+    src: 'yf',
+  };
+
+  // Step 3: US 10Y Yield <-> Gold (Inverse)
+  const tnxCorrGold = pairCorrFromMaps(tnxRet, goldRet, -1);
+  const step3: MacroChainStep = {
+    id: 'yield-gold',
+    stage: '3. US 10Y Yield ⇄ Gold',
+    driverLabel: 'Gold (COMEX)',
+    mechanism:
+      Number.isFinite(tnxChgPct) && Number.isFinite(goldChgPct)
+        ? tnxChgPct * goldChgPct < 0
+          ? 'Inverse link active: yields vs non-yielding Gold moving in opposite directions'
+          : 'War/safe-haven demand keeping Gold bid even alongside yield swings'
+        : 'Higher yields compete with non-yielding Gold bullion',
+    relationTag: 'Yield ↑ → Gold ↓ (Inverse)',
+    liveMoveLabel: fmtPct(goldChgPct),
+    tone: goldChgPct > 0.05 ? 'positive' : goldChgPct < -0.05 ? 'negative' : 'neutral',
+    correlation: tnxCorrGold,
+    linkStatus: checkLink(tnxChgPct, goldChgPct, -1, 0.15),
+    sym: 'GC=F',
+    src: 'yf',
+  };
+
+  // Step 4: US 10Y Yield & DXY <-> Crypto (Inverse)
+  const tnxCorrBtc = pairCorrFromMaps(tnxRet, btcRet, -1);
+  const dxyCorrBtc = pairCorrFromMaps(dxyRet, btcRet, -1);
+  const bestCryptoCorr = Number.isFinite(tnxCorrBtc) && Math.abs(tnxCorrBtc) >= Math.abs(dxyCorrBtc)
+    ? tnxCorrBtc
+    : dxyCorrBtc;
+  const step4: MacroChainStep = {
+    id: 'yield-crypto',
+    stage: '4. Yields & USD ⇄ Crypto',
+    driverLabel: 'Bitcoin (BTC)',
+    mechanism:
+      Number.isFinite(tnxChgPct) && Number.isFinite(btcChgPct)
+        ? tnxChgPct < -0.15 && btcChgPct > 0
+          ? 'Lower US yields & softer dollar loosening risk-on liquidity into BTC'
+          : tnxChgPct > 0.15 && btcChgPct < 0
+            ? 'Rising bond yields draining liquidity out of high-beta crypto assets'
+            : 'Crypto trading on spot ETF/orderflow relative to US yield/DXY regime'
+        : 'High yields & strong USD pull liquidity away from Crypto',
+    relationTag: 'Yield/DXY ↑ → Crypto ↓',
+    liveMoveLabel: fmtPct(btcChgPct),
+    tone: btcChgPct > 0.05 ? 'positive' : btcChgPct < -0.05 ? 'negative' : 'neutral',
+    correlation: bestCryptoCorr,
+    linkStatus: checkLink(tnxChgPct, btcChgPct, -1, 0.2),
+    sym: 'BTCUSDT',
+    src: 'bn',
+  };
+
+  // Step 5: Crude & USD Impact on Rupee Strength
+  const crudeCorrInr = pairCorrFromMaps(crudeRet, inrRet, 1);
+  const inrEff = -usdInrChgPct;
+  const step5: MacroChainStep = {
+    id: 'india-inr',
+    stage: '5. Combined Impact → Rupee (INR)',
+    driverLabel: 'INR vs USD',
+    mechanism:
+      Number.isFinite(inrEff)
+        ? inrEff < -0.02
+          ? 'Crude/DXY pressure weakening Rupee ▼ (imported inflation up; USD assets worth more INR)'
+          : inrEff > 0.02
+            ? 'Rupee strengthening ▲ as external USD/oil pressure eases'
+            : 'Rupee stable against US Dollar basket'
+        : 'USD/INR tracks oil import bill and US rate differentials',
+    relationTag: 'Crude/DXY ↑ → INR ▼',
+    liveMoveLabel: Number.isFinite(inrEff) ? `${inrEff >= 0 ? '▲ +' : '▼ '}${inrEff.toFixed(2)}%` : '—',
+    tone: inrEff > 0.01 ? 'positive' : inrEff < -0.01 ? 'negative' : 'neutral',
+    correlation: Number.isFinite(crudeCorrInr) ? -crudeCorrInr : NaN,
+    linkStatus: checkLink(crudeChgPct, -usdInrChgPct, -1, 0.1),
+    sym: 'USDINR=X',
+    src: 'yf',
+  };
+
+  return [step1, step2, step3, step4, step5];
+}
+

@@ -70,6 +70,17 @@ export interface ChartSettingsState {
   showST: boolean;
   showKC: boolean;
   showDC: boolean;
+  showEmaRibbon?: boolean;
+  showKama?: boolean;
+  showChandelier?: boolean;
+  showLinReg?: boolean;
+  autoFibOn?: boolean;
+  divergencesOn?: boolean;
+  forecastOverlayOn?: boolean;
+  chartRegimeHudOn?: boolean;
+  showAvwap?: boolean;
+  volAnalysisOn?: boolean;
+  pvDivOn?: boolean;
   dayLevelsOn: boolean;
   refLevelsHidden?: boolean;
   todayOpenLevelsOn?: boolean;
@@ -135,6 +146,10 @@ export interface ChartSettingsState {
   volumeUnderlayOn?: boolean;
   quickTfBar?: boolean;
   chartTz?: ChartTimezone;
+  yAxisMode?: 'linear' | 'log';
+  yAxisStep?: number;
+  yAxisSpan?: number;
+  yAxisGridOn?: boolean;
 }
 
 interface ToolbarProps {
@@ -853,22 +868,27 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                     </span>
                     <button
                       type="button"
-                      onClick={() =>
+                        onClick={() =>
                         onUpdateSettings({
                           ema: false,
                           ema9_200: false,
                           showSMA: false,
                           showHMA: false,
                           showVWMA: false,
+                          showEmaRibbon: false,
+                          showKama: false,
                           bbOn: false,
                           showVWAP: false,
                           showVwapBands: false,
+                          showAvwap: false,
                           showPSAR: false,
                           showPivots: false,
                           showIchi: false,
                           showST: false,
                           showKC: false,
                           showDC: false,
+                          showChandelier: false,
+                          showLinReg: false,
                         })
                       }
                       className="text-[10px] font-medium text-slate-400 hover:text-rose-500 cursor-pointer"
@@ -880,14 +900,19 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                     {[
                       ['ema', 'EMA 20 & 50'],
                       ['ema9_200', 'EMA 9 & 200'],
+                      ['showEmaRibbon', 'EMA Ribbon (21/55/100/200)'],
                       ['showSMA', 'SMA 20 / 50 / 200'],
                       ['showHMA', 'Hull MA (20)'],
+                      ['showKama', 'Kaufman KAMA (10)'],
                       ['showVWMA', 'VWMA (20)'],
                       ['bbOn', 'Bollinger (20,2)'],
                       ['showVWAP', 'VWAP (IST day)'],
                       ['showVwapBands', 'VWAP ±1σ Bands'],
+                      ['showAvwap', 'Anchored VWAP (Swing)'],
                       ['showPSAR', 'Parabolic SAR'],
                       ['showST', 'Supertrend (10,3)'],
+                      ['showChandelier', 'Chandelier Exit (22,3)'],
+                      ['showLinReg', 'LinReg Channel (50,2σ)'],
                       ['showIchi', 'Ichimoku Cloud'],
                       ['showKC', 'Keltner Channels'],
                       ['showDC', 'Donchian (20)'],
@@ -900,7 +925,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                           onChange={(e) => onUpdateSettings({ [key]: e.target.checked })}
                           className="rounded border-slate-300 dark:border-slate-700 text-blue-600"
                         />
-                        <span className="text-slate-700 dark:text-slate-300">{label}</span>
+                        <span className="text-slate-700 dark:text-slate-300 truncate">{label}</span>
                       </label>
                     ))}
                   </div>
@@ -934,6 +959,12 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                     settings.smcOn,
                     settings.rngOn,
                     settings.projOn,
+                    settings.autoFibOn,
+                    settings.divergencesOn,
+                    settings.forecastOverlayOn,
+                    settings.chartRegimeHudOn,
+                    settings.volAnalysisOn,
+                    settings.pvDivOn,
                     settings.sessionOn,
                     settings.openingRangeOn,
                   ].filter(Boolean).length) + refExtraCount;
@@ -1422,6 +1453,12 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                             vpOn: true,
                             rngOn: true,
                             projOn: true,
+                            autoFibOn: true,
+                            divergencesOn: true,
+                            forecastOverlayOn: true,
+                            chartRegimeHudOn: true,
+                            volAnalysisOn: true,
+                            pvDivOn: true,
                             sessionOn: true,
                             openingRangeOn: true,
                             ...(src === 'bn'
@@ -1449,6 +1486,12 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                             vpOn: false,
                             rngOn: false,
                             projOn: false,
+                            autoFibOn: false,
+                            divergencesOn: false,
+                            forecastOverlayOn: false,
+                            chartRegimeHudOn: false,
+                            volAnalysisOn: false,
+                            pvDivOn: false,
                             sessionOn: false,
                             openingRangeOn: false,
                             ...(src === 'bn'
@@ -1597,8 +1640,14 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                         ['vpOn', '6. Volume Profile + POC / VAH / VAL', 'Horizontal volume histogram with Value Area & Point of Control.'],
                         ['rngOn', '7. Visible High / Low Range', 'Highest high and lowest low across the currently visible window.'],
                         ['projOn', '8. ATR Projections', 'ATR-scaled upside and downside projection targets.'],
-                        ['sessionOn', '9. Session H / L', 'High and low levels for Asia, Europe, and US session windows.'],
-                        ['openingRangeOn', '10. Opening Range (1h)', 'First-hour session opening range high and low markers.'],
+                        ['autoFibOn', '9. Auto Fibonacci (0.382–1.618)', 'Swing retracement & extension levels from active pivot structure.'],
+                        ['divergencesOn', '10. RSI & MACD Divergences (Chart)', 'Bullish, bearish & hidden divergence markers anchored to price pivots.'],
+                        ['forecastOverlayOn', '11. AI Forecast Trajectory & 1σ Cone', 'On-chart projected path, ±1σ cone & T1/T2/SL levels.'],
+                        ['chartRegimeHudOn', '12. Live Chart Technical Strip (HUD)', 'Real-time 24-indicator consensus, regime, 4× HTF & 1σ move readout.'],
+                        ['volAnalysisOn', '13. Volume Spikes, Absorption & HVN/LVN', 'Climax ≥1.8× RVOL candle callouts & High/Low Volume Node liquidity shelves.'],
+                        ['pvDivOn', '14. Price–Volume Divergence Tracker', 'Tracks price vs OBV/CVD & volume exhaustion divergences on swing pivots.'],
+                        ['sessionOn', '15. Session H / L', 'High and low levels for Asia, Europe, and US session windows.'],
+                        ['openingRangeOn', '16. Opening Range (1h)', 'First-hour session opening range high and low markers.'],
                         ...(src === 'bn'
                           ? ([
                               [

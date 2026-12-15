@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownRight, ArrowUpRight, RefreshCw } from 'lucide-react';
+import { ArrowDownRight, ArrowRight, ArrowUpRight, RefreshCw } from 'lucide-react';
 import { Candle, FastInfoRow, SymbolSource } from '../types';
 import { loadKlines } from '../services/marketApi';
 import { assetOf, YF_NAMES } from '../services/symbols';
 import {
   computeInrAdjustedReturnPct,
+  computeMacroCausalChain,
   computeReturnRelationship,
   evaluateIndiaPerspective,
 } from '../utils/indiaMacroLens';
@@ -43,10 +44,20 @@ const TARGET_PRESETS: TargetPreset[] = [
   { sym: '^NSEI', src: 'yf', label: 'Nifty 50', isUsdPriced: false },
   { sym: '^NDX', src: 'yf', label: 'Nasdaq 100', isUsdPriced: true },
   { sym: 'CL=F', src: 'yf', label: 'WTI Crude', isUsdPriced: true },
+  { sym: '^TNX', src: 'yf', label: 'US 10Y Yield', isUsdPriced: false },
   { sym: 'USDINR=X', src: 'yf', label: 'INR Strength (vs USD)', isUsdPriced: false },
 ];
 
 const MACRO_DRIVERS: DriverDef[] = [
+  {
+    id: 'tnx',
+    sym: '^TNX',
+    src: 'yf',
+    label: 'US 10Y Bond Yield (^TNX)',
+    invertForIndia: true,
+    expectedRule: 'Inverse to Gold & Crypto: Rising yields increase rate cost; Oil/War inflation pushes yields up',
+    expectedSignWithCrypto: -1,
+  },
   {
     id: 'dxy',
     sym: 'DX-Y.NYB',
@@ -71,16 +82,16 @@ const MACRO_DRIVERS: DriverDef[] = [
     src: 'yf',
     label: 'Gold Futures',
     invertForIndia: false,
-    expectedRule: 'Anti-fiat & safe-haven store; rises when USD weakens or real yields fall',
+    expectedRule: 'Anti-fiat & war safe-haven; rises when real yields or USD fall',
     expectedSignWithCrypto: 1,
   },
   {
     id: 'crude',
     sym: 'CL=F',
     src: 'yf',
-    label: 'WTI Crude Oil (India Cost)',
+    label: 'WTI Crude Oil (Inflation / War Risk)',
     invertForIndia: true,
-    expectedRule: 'India imports ~85% oil: Lower crude eases inflation & INR pressure',
+    expectedRule: 'War/supply spikes raise Crude -> raises CPI Inflation & Living Cost -> pushes Yields up & INR down',
     expectedSignWithCrypto: -1,
   },
   {
@@ -89,7 +100,7 @@ const MACRO_DRIVERS: DriverDef[] = [
     src: 'yf',
     label: 'Nasdaq 100',
     invertForIndia: false,
-    expectedRule: 'Global risk-on liquidity anchor; high positive beta with Crypto',
+    expectedRule: 'Global risk-on liquidity anchor; sensitive to US 10Y yield shifts, correlated with Crypto',
     expectedSignWithCrypto: 1,
   },
   {
@@ -98,7 +109,7 @@ const MACRO_DRIVERS: DriverDef[] = [
     src: 'yf',
     label: 'Nifty 50',
     invertForIndia: false,
-    expectedRule: 'Domestic Indian equity benchmark; hurts when FIIs pull out on strong USD/Crude',
+    expectedRule: 'Domestic Indian equity benchmark; hurts when Crude/Yields spike or FIIs pull out',
     expectedSignWithCrypto: 1,
   },
   {
@@ -107,7 +118,7 @@ const MACRO_DRIVERS: DriverDef[] = [
     src: 'bn',
     label: 'Bitcoin (BTC)',
     invertForIndia: false,
-    expectedRule: 'Primary crypto liquidity leader driving altcoins & digital sentiment',
+    expectedRule: 'Primary crypto liquidity leader; inversely tied to US 10Y yields & DXY',
     expectedSignWithCrypto: 1,
   },
 ];
@@ -115,6 +126,7 @@ const MACRO_DRIVERS: DriverDef[] = [
 const SERIES_COLORS = {
   target: '#2563eb',
   targetInr: '#059669',
+  tnx: '#06b6d4',
   dxy: '#e11d48',
   inr: '#d97706',
   gold: '#eab308',
@@ -163,12 +175,14 @@ export const MacroRelationsView: React.FC<MacroRelationsViewProps> = ({
   const [seriesBySym, setSeriesBySym] = useState<Record<string, Candle[]>>({});
   const [visibleLines, setVisibleLines] = useState<{
     targetInr: boolean;
+    tnx: boolean;
     dxy: boolean;
     inr: boolean;
     gold: boolean;
     ndx: boolean;
   }>({
     targetInr: true,
+    tnx: true,
     dxy: true,
     inr: true,
     gold: false,
@@ -291,6 +305,7 @@ export const MacroRelationsView: React.FC<MacroRelationsViewProps> = ({
     const targetRaw = fillCloseSeries(target.sym);
     // If target is USDINR=X, present India perspective (1/USDINR = INR strength per USD) for normalized curve
     const targetCloses = targetIsUsdInr ? targetRaw.map((v) => (v > 0 ? 1 / v : NaN)) : targetRaw;
+    const tnxCloses = fillCloseSeries('^TNX');
     const dxyCloses = fillCloseSeries('DX-Y.NYB');
     const usdInrCloses = fillCloseSeries('USDINR=X');
     const inrStrengthCloses = usdInrCloses.map((v) => (v > 0 ? 1 / v : NaN));
@@ -314,6 +329,7 @@ export const MacroRelationsView: React.FC<MacroRelationsViewProps> = ({
       curves: {
         target: toPctCurve(targetCloses),
         targetInr: toPctCurve(targetInrCloses),
+        tnx: toPctCurve(tnxCloses),
         dxy: toPctCurve(dxyCloses),
         inr: toPctCurve(inrStrengthCloses),
         gold: toPctCurve(goldCloses),
@@ -321,6 +337,7 @@ export const MacroRelationsView: React.FC<MacroRelationsViewProps> = ({
       },
       latestPrices: {
         targetRaw: targetRaw[targetRaw.length - 1] ?? NaN,
+        tnx: tnxCloses[tnxCloses.length - 1] ?? NaN,
         usdInr: usdInrCloses[usdInrCloses.length - 1] ?? NaN,
         dxy: dxyCloses[dxyCloses.length - 1] ?? NaN,
         gold: goldCloses[goldCloses.length - 1] ?? NaN,
@@ -353,6 +370,7 @@ export const MacroRelationsView: React.FC<MacroRelationsViewProps> = ({
     const gold = pickSnap('GC=F', seriesBySym['GC=F']);
     const btc = pickSnap('BTCUSDT', seriesBySym['BTCUSDT']);
     const crude = pickSnap('CL=F', seriesBySym['CL=F']);
+    const tnx = pickSnap('^TNX', seriesBySym['^TNX']);
     const tgt = pickSnap(target.sym, seriesBySym[target.sym]);
 
     const inrStrengthPct = Number.isFinite(usdInr.chgPct) ? -usdInr.chgPct : null;
@@ -368,10 +386,33 @@ export const MacroRelationsView: React.FC<MacroRelationsViewProps> = ({
       gold,
       btc,
       crude,
+      tnx,
       tgt,
       tgtInrAdj1d,
     };
   }, [snapshotMap, seriesBySym, target.sym, targetIsUsdAsset]);
+
+  // Internal Macro Transmission Chain: Crude/War -> Living Cost Inflation -> US 10Y Yield -> Gold/Crypto & INR
+  const causalChain = useMemo(
+    () =>
+      computeMacroCausalChain({
+        crudeChgPct: liveRegime.crude.chgPct,
+        tnxChgPct: liveRegime.tnx.chgPct,
+        dxyChgPct: liveRegime.dxy.chgPct,
+        usdInrChgPct: liveRegime.usdInr.chgPct,
+        goldChgPct: liveRegime.gold.chgPct,
+        btcChgPct: liveRegime.btc.chgPct,
+        crudePrice: liveRegime.crude.price,
+        tnxYieldPct: liveRegime.tnx.price,
+        crudeBars: (seriesBySym['CL=F'] || []).slice(-windowDays),
+        tnxBars: (seriesBySym['^TNX'] || []).slice(-windowDays),
+        dxyBars: (seriesBySym['DX-Y.NYB'] || []).slice(-windowDays),
+        goldBars: (seriesBySym['GC=F'] || []).slice(-windowDays),
+        btcBars: (seriesBySym['BTCUSDT'] || []).slice(-windowDays),
+        usdInrBars: (seriesBySym['USDINR=X'] || []).slice(-windowDays),
+      }),
+    [liveRegime, seriesBySym, windowDays]
+  );
 
   // Real Driver Correlation, Beta & Live Day Attribution Table
   const driverStats = useMemo(() => {
@@ -504,6 +545,14 @@ export const MacroRelationsView: React.FC<MacroRelationsViewProps> = ({
         color: SERIES_COLORS.targetInr,
         data: alignedData.curves.targetInr,
         dashed: true,
+      });
+    }
+    if (visibleLines.tnx && alignedData.curves.tnx.length > 0 && target.sym !== '^TNX') {
+      activeSeries.push({
+        key: 'tnx',
+        label: 'US 10Y Yield',
+        color: SERIES_COLORS.tnx,
+        data: alignedData.curves.tnx,
       });
     }
     if (visibleLines.dxy && alignedData.curves.dxy.length > 0 && target.sym !== 'DX-Y.NYB') {
@@ -825,28 +874,31 @@ export const MacroRelationsView: React.FC<MacroRelationsViewProps> = ({
 
         <div className="p-4 space-y-1">
           <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            WTI Crude Oil (India Import Balance)
+            US 10Y Yield &amp; Crude Inflation Impulse
           </div>
           <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
             <span className="text-lg font-bold text-slate-900 dark:text-slate-100">
-              {Number.isFinite(liveRegime.crude.price) ? `$${liveRegime.crude.price.toFixed(2)}` : '—'}
+              {Number.isFinite(liveRegime.tnx.price) ? `${liveRegime.tnx.price.toFixed(2)}%` : '—'}
+              <span className="text-xs font-semibold text-slate-400 ml-1.5">
+                {Number.isFinite(liveRegime.crude.price) ? `WTI $${liveRegime.crude.price.toFixed(1)}` : ''}
+              </span>
             </span>
-            {Number.isFinite(liveRegime.crude.chgPct) && (
+            {Number.isFinite(liveRegime.tnx.chgPct) && (
               <span
                 className={`text-xs font-bold ${
-                  liveRegime.crude.chgPct <= 0
+                  liveRegime.tnx.chgPct <= 0
                     ? 'text-emerald-600 dark:text-emerald-400'
                     : 'text-rose-600 dark:text-rose-400'
                 }`}
               >
-                {liveRegime.crude.chgPct <= 0
-                  ? `Cost Relief (${liveRegime.crude.chgPct.toFixed(2)}%)`
-                  : `Import Drag (+${liveRegime.crude.chgPct.toFixed(2)}%)`}
+                {liveRegime.tnx.chgPct <= 0
+                  ? `Yield ↓ (${liveRegime.tnx.chgPct.toFixed(2)}%)`
+                  : `Yield ↑ (+${liveRegime.tnx.chgPct.toFixed(2)}%)`}
               </span>
             )}
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-            Crude surges pressure India trade balance &amp; Nifty margins; dips ease inflation.
+            Crude {Number.isFinite(liveRegime.crude.chgPct) ? `${liveRegime.crude.chgPct >= 0 ? '+' : ''}${liveRegime.crude.chgPct.toFixed(2)}%` : '—'} · Oil spikes lift living-cost inflation &amp; yields (inverse to Gold &amp; Crypto).
           </p>
         </div>
 
@@ -914,6 +966,17 @@ export const MacroRelationsView: React.FC<MacroRelationsViewProps> = ({
             )}
             <button
               type="button"
+              onClick={() => setVisibleLines((v) => ({ ...v, tnx: !v.tnx }))}
+              className={`px-2 py-1 rounded-md border text-[11px] font-semibold cursor-pointer ${
+                visibleLines.tnx
+                  ? 'border-cyan-500/60 bg-cyan-500/10 text-cyan-700 dark:text-cyan-400'
+                  : 'border-[var(--line)] text-slate-500'
+              }`}
+            >
+              US 10Y Yield
+            </button>
+            <button
+              type="button"
               onClick={() => setVisibleLines((v) => ({ ...v, dxy: !v.dxy }))}
               className={`px-2 py-1 rounded-md border text-[11px] font-semibold cursor-pointer ${
                 visibleLines.dxy
@@ -967,6 +1030,7 @@ export const MacroRelationsView: React.FC<MacroRelationsViewProps> = ({
               const dateLabel = alignedData.dates[idx] || '';
               const tVal = alignedData.curves.target[idx];
               const tInrVal = alignedData.curves.targetInr[idx];
+              const tnxVal = alignedData.curves.tnx[idx];
               const dxyVal = alignedData.curves.dxy[idx];
               const inrVal = alignedData.curves.inr[idx];
               const goldVal = alignedData.curves.gold[idx];
@@ -982,6 +1046,9 @@ export const MacroRelationsView: React.FC<MacroRelationsViewProps> = ({
                     <span className="font-semibold text-emerald-600 dark:text-emerald-400">
                       INR-Adj: {fmtP(tInrVal)}
                     </span>
+                  )}
+                  {visibleLines.tnx && target.sym !== '^TNX' && (
+                    <span className="text-cyan-600 dark:text-cyan-400">US 10Y: {fmtP(tnxVal)}</span>
                   )}
                   {visibleLines.dxy && target.sym !== 'DX-Y.NYB' && (
                     <span className="text-rose-600 dark:text-rose-400">DXY: {fmtP(dxyVal)}</span>
@@ -1042,6 +1109,81 @@ export const MacroRelationsView: React.FC<MacroRelationsViewProps> = ({
             in INR terms (a {(targetCumInr - targetCumUsd) >= 0 ? '+' : ''}{(targetCumInr - targetCumUsd).toFixed(2)}% FX difference from Rupee moves).
           </p>
         )}
+      </div>
+
+      {/* 2B. Internal Macro Causal Chain: Crude / War -> Inflation & Living Cost -> US 10Y Bond Yield -> Gold/Crypto & INR */}
+      <div className="td-card overflow-hidden">
+        <div className="p-4 border-b border-[var(--line)] space-y-1">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+            Internal Macro Chain · War / Crude → Living Cost Inflation → US 10Y Yield → Gold, Crypto &amp; INR
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Live verification of how supply shocks &amp; crude oil transmit through inflation expectations and bond yields into Gold, Crypto, and Rupee purchasing power.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-5 divide-y md:divide-y-0 md:divide-x divide-[var(--line)]">
+          {causalChain.map((step, sIdx) => (
+            <div key={step.id} className="p-3.5 flex flex-col justify-between gap-2 relative">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-1 text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                  <span className="truncate">{step.stage}</span>
+                  {sIdx < causalChain.length - 1 && (
+                    <ArrowRight className="w-3 h-3 text-slate-400 hidden md:inline shrink-0" />
+                  )}
+                </div>
+
+                <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
+                  {step.sym && step.src ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectSymbol(step.sym!, step.src!)}
+                      className="text-xs font-bold text-slate-900 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer text-left"
+                    >
+                      {step.driverLabel}
+                    </button>
+                  ) : (
+                    <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                      {step.driverLabel}
+                    </span>
+                  )}
+                  <span
+                    className={`text-xs font-bold ${
+                      step.tone === 'positive'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : step.tone === 'negative'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-slate-500'
+                    }`}
+                  >
+                    {step.liveMoveLabel}
+                  </span>
+                </div>
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                  {step.mechanism}
+                </p>
+              </div>
+
+              <div className="pt-2 border-t border-[var(--line)] flex items-center justify-between gap-2 text-[10.5px] font-mono tabular-nums">
+                <span className="text-slate-500 dark:text-slate-400 truncate" title={step.relationTag}>
+                  {step.relationTag}
+                </span>
+                <span
+                  className={`font-semibold shrink-0 ${
+                    step.linkStatus === 'Holding'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : step.linkStatus === 'Diverging'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-slate-400'
+                  }`}
+                >
+                  {Number.isFinite(step.correlation) ? `r ${step.correlation >= 0 ? '+' : ''}${step.correlation.toFixed(2)}` : step.linkStatus}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
 
       {/* 3. Macro Driver Matrix & Live Price-Change Explainer */}

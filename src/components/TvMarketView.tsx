@@ -2468,7 +2468,9 @@ export const TvMarketView: React.FC<TvMarketViewProps> = ({
             </div>
             {macroSignals.length ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                {macroSignals.map((sig, i) => (
+                {[...macroSignals]
+                  .sort((a, b) => (b.atMs || 0) - (a.atMs || 0))
+                  .map((sig, i) => (
                   <div
                     key={`${sig.title}-${i}`}
                     className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950"
@@ -2570,14 +2572,24 @@ export const TvMarketView: React.FC<TvMarketViewProps> = ({
                   {companionAnalytics.dxyFut && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span>
+                      <span title="Dollar falling = Green tailwind for Rupee, Gold & Crypto">
                         DXY{' '}
                         <AnimatedPrice
                           value={companionAnalytics.dxyFut.close}
                           symbolKey="companion-dxy"
                         />{' '}
-                        ({Number(companionAnalytics.dxyFut.change) >= 0 ? '+' : ''}
-                        {fmtNum(companionAnalytics.dxyFut.change)}%)
+                        <span
+                          className={
+                            Number(companionAnalytics.dxyFut.change) < 0
+                              ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                              : Number(companionAnalytics.dxyFut.change) > 0
+                                ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                                : ''
+                          }
+                        >
+                          ({Number(companionAnalytics.dxyFut.change) >= 0 ? '+' : ''}
+                          {fmtNum(companionAnalytics.dxyFut.change)}%)
+                        </span>
                       </span>
                     </>
                   )}

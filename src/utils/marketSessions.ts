@@ -295,6 +295,7 @@ export interface DrawGlobalSessionXAxisParams {
   mutedColor: string;
   enabledMarkets?: Partial<Record<GlobalSessionId, boolean>>;
   showVerticalLines?: boolean;
+  layer?: 'all' | 'lines-only' | 'axis-only';
   compact?: boolean;
   nowMs?: number;
 }
@@ -322,6 +323,7 @@ export function drawGlobalSessionXAxis({
   textColor,
   enabledMarkets,
   showVerticalLines = true,
+  layer = 'all',
   compact = false,
   nowMs = Date.now(),
 }: DrawGlobalSessionXAxisParams): void {
@@ -456,7 +458,7 @@ export function drawGlobalSessionXAxis({
   ctx.save();
 
   // 1) Optional subtle vertical Open / Close boundary guides inside main plot
-  if (showVerticalLines && !compact) {
+  if (layer !== 'axis-only' && showVerticalLines && !compact) {
     ctx.save();
     ctx.beginPath();
     ctx.rect(plotLeftX, plotTopY, Math.max(0, plotRightX - plotLeftX), Math.max(0, axisTopY - plotTopY));
@@ -486,6 +488,11 @@ export function drawGlobalSessionXAxis({
     }
     ctx.setLineDash([]);
     ctx.restore();
+  }
+
+  if (layer === 'lines-only') {
+    ctx.restore();
+    return;
   }
 
   // 2) Session bands & open/close tags anchored directly along the X-axis border (`axisTopY`)

@@ -334,7 +334,13 @@ export const SimAlertsPanel: React.FC<SimAlertsPanelProps> = ({
 
       {alerts.length > 0 ? (
         <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg max-h-56 overflow-y-auto">
-          {alerts.map((al) => {
+          {[...alerts]
+            .sort(
+              (a, b) =>
+                Math.max(b.triggeredAtMs || 0, b.createdAtMs || 0) -
+                Math.max(a.triggeredAtMs || 0, a.createdAtMs || 0)
+            )
+            .map((al) => {
             const isIndicator = al.conditionKind && al.conditionKind !== 'PRICE';
             return (
               <div

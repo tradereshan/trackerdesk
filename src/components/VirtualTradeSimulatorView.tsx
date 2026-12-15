@@ -35,9 +35,11 @@ import { downloadLocal, istStamp } from '../utils/format';
 import {
   analyzePortfolioCorrelation,
   computeCrossLiqPrice,
+  computeDailyPnlSummary,
   computeIsolatedLiqPrice,
   playPriceAlertChime,
 } from '../utils/simAnalytics';
+import { computeSimTradeMtm } from '../utils/quickTrade';
 import { SimDcaPlannerPanel } from './SimDcaPlannerPanel';
 import { SimAnalyticsJournalPanel } from './SimAnalyticsJournalPanel';
 import { SimAlertsPanel } from './SimAlertsPanel';
@@ -813,7 +815,8 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
         findSnapshotQuote(t.symbol, t.source, snapshotRows);
       const mark = q?.price ?? t.entryPrice;
       const mtmUsd = computeTradeMtmUsd(t, mark);
-      const roePct = t.marginUsedUsd > 0 ? (mtmUsd / t.marginUsedUsd) * 100 : 0;
+      const mtmNet = computeSimTradeMtm(t, mark, usdInr, feePctNum);
+      const roePct = mtmNet.roePct;
       const div = t.currency === 'INR' ? usdInr : 1;
       const mode = t.marginMode || 'ISOLATED';
       const isoLiq = computeIsolatedLiqPrice({
@@ -860,6 +863,9 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
         mark,
         hasLive: Boolean(q),
         mtmUsd,
+        netMtmUsd: mtmNet.pnlUsd,
+        estFeesUsd: mtmNet.feesUsd,
+        estExitFeeUsd: mtmNet.estExitFeeUsd,
         roePct,
         isoLiq,
         crossLiq,
@@ -870,7 +876,7 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
         hitTrail,
       };
     });
-  }, [openTrades, quotes, snapshotRows, computeTradeMtmUsd, usdInr, simCashUsd]);
+  }, [openTrades, quotes, snapshotRows, computeTradeMtmUsd, usdInr, feePctNum, simCashUsd]);
 
   const holdingsEnriched = useMemo(() => {
     return holdings.map((h) => {
@@ -1021,9 +1027,13 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
 
   const metrics = useMemo(() => {
     const marginInUse = openTrades.reduce((a, t) => a + t.marginUsedUsd, 0);
-    const unrealizedUsd = openEnriched.reduce((a, x) => a + x.mtmUsd, 0);
+    const unrealizedUsd = openEnriched.reduce((a, x) => a + x.netMtmUsd, 0);
+    const liquidationUnrealizedUsd = openEnriched.reduce(
+      (a, x) => a + (x.mtmUsd - x.estExitFeeUsd),
+      0
+    );
     const realizedUsd = closedTrades.reduce((a, t) => a + t.realizedPnlUsd, 0);
-    const equityUsd = simCashUsd + marginInUse + unrealizedUsd;
+    const equityUsd = simCashUsd + marginInUse + liquidationUnrealizedUsd;
     const totalReturnPct =
       simStartingCapitalUsd > 0
         ? ((equityUsd - simStartingCapitalUsd) / simStartingCapitalUsd) * 100
@@ -1058,6 +1068,17 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
     };
   }, [openTrades, openEnriched, closedTrades, simCashUsd, simStartingCapitalUsd, usdInr]);
 
+  const dailyPnl = useMemo(() => {
+    const markById = new Map(openEnriched.map((o) => [o.trade.id, o.mark]));
+    return computeDailyPnlSummary({
+      trades: simTrades,
+      getOpenMarkPrice: (t) => markById.get(t.id) ?? t.entryPrice,
+      startingCapitalUsd: simStartingCapitalUsd,
+      usdInr,
+      feeRatePct: feePctNum,
+    });
+  }, [openEnriched, simTrades, simStartingCapitalUsd, usdInr, feePctNum]);
+
   const correlationWarning = useMemo(() => {
     if (!ticketPreview) return null;
     return analyzePortfolioCorrelation({
@@ -1076,14 +1097,7 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
   }, [ticketPreview, sym, side, openEnriched, holdings, usdInr, metrics.equityUsd]);
 
   const guardrailStatus = useMemo(() => {
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-    const dayStartMs = startOfDay.getTime();
-    const todayRealized = closedTrades.reduce(
-      (acc, t) => ((t.updatedAtMs ?? t.createdAtMs ?? 0) >= dayStartMs ? acc + t.realizedPnlUsd : acc),
-      0
-    );
-    const todayNetUsd = todayRealized + metrics.unrealizedUsd;
+    const todayNetUsd = dailyPnl.todayNetPnlUsd;
     const baseCap = simStartingCapitalUsd > 0 ? simStartingCapitalUsd : metrics.equityUsd;
     const dailyLossPct =
       baseCap > 0 && todayNetUsd < 0 ? (Math.abs(todayNetUsd) / baseCap) * 100 : 0;
@@ -1116,8 +1130,7 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
 
     return { dailyLossPct, ticketRiskPct, breaches };
   }, [
-    closedTrades,
-    metrics.unrealizedUsd,
+    dailyPnl.todayNetPnlUsd,
     metrics.equityUsd,
     simStartingCapitalUsd,
     ticketPreview?.riskUsd,
@@ -1610,7 +1623,7 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
           const openItem = openMap.get(t.id);
           const markOrExit =
             t.status === 'OPEN' ? (openItem?.mark ?? t.entryPrice) : (t.exitPrice ?? t.entryPrice);
-          const pnlUsd = t.status === 'OPEN' ? (openItem?.mtmUsd ?? 0) : t.realizedPnlUsd;
+          const pnlUsd = t.status === 'OPEN' ? (openItem?.netMtmUsd ?? 0) : t.realizedPnlUsd;
           return [
             t.status,
             t.symbol,
@@ -1916,7 +1929,7 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
         )}
 
         {/* KPI Cards */}
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-3">
             <div className="text-[11px] text-slate-500">Total Account Equity</div>
             <div className="mt-1 font-mono text-base font-bold text-slate-900 dark:text-slate-100 tabular-nums">
@@ -1933,6 +1946,32 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
               {metrics.totalReturnPct.toFixed(2)}% vs start
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setDeskTab('journal')}
+            title="Open Daily P&L Tracker"
+            className="text-left rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 hover:border-blue-500/60 p-3 cursor-pointer transition-colors"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <div className="text-[11px] text-slate-500">Today Net P&amp;L</div>
+              <span className="font-mono text-[9.5px] text-slate-400">IST</span>
+            </div>
+            <div
+              className={`mt-1 font-mono text-base font-bold tabular-nums ${
+                dailyPnl.todayNetPnlUsd >= 0
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {dailyPnl.todayNetPnlUsd >= 0 ? '+' : ''}
+              {fmtUsd(dailyPnl.todayNetPnlUsd)}
+            </div>
+            <div className="font-mono text-[11px] text-slate-400 tabular-nums">
+              {dailyPnl.todayReturnPct >= 0 ? '+' : ''}
+              {dailyPnl.todayReturnPct.toFixed(2)}% · {dailyPnl.todayWins}W/{dailyPnl.todayLosses}L
+            </div>
+          </button>
 
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-3">
             <div className="flex items-center justify-between gap-1">
@@ -1961,7 +2000,7 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
           </div>
 
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-3">
-            <div className="text-[11px] text-slate-500">Open Unrealized P&amp;L</div>
+            <div className="text-[11px] text-slate-500">Open Net Unrealized</div>
             <div
               className={`mt-1 font-mono text-base font-bold tabular-nums ${
                 metrics.unrealizedUsd >= 0
@@ -1972,7 +2011,9 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
               {metrics.unrealizedUsd >= 0 ? '+' : ''}
               {fmtUsd(metrics.unrealizedUsd)}
             </div>
-            <div className="font-mono text-[11px] text-slate-400">{openTrades.length} open</div>
+            <div className="font-mono text-[11px] text-slate-400">
+              {openTrades.length} open (after fees)
+            </div>
           </div>
 
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-3">
@@ -2799,8 +2840,8 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
                   >
                     {openEnriched.map((o) => (
                       <option key={o.trade.id} value={o.trade.id}>
-                        Open: {o.trade.symbol} ({o.trade.side} {o.trade.leverage}x · {o.mtmUsd >= 0 ? '+' : ''}
-                        {fmtUsd(o.mtmUsd)})
+                        Open: {o.trade.symbol} ({o.trade.side} {o.trade.leverage}x · {o.netMtmUsd >= 0 ? '+' : ''}
+                        {fmtUsd(o.netMtmUsd)})
                       </option>
                     ))}
                     {holdingsEnriched.map((item) => (
@@ -3546,7 +3587,7 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 tabular-nums">
                       {openEnriched.map(
-                        ({ trade: t, mark, mtmUsd, roePct, liqPrice, hitTp1, hitSl, hitTp, hitTrail }) => {
+                        ({ trade: t, mark, mtmUsd, netMtmUsd, estFeesUsd, roePct, liqPrice, hitTp1, hitSl, hitTp, hitTrail }) => {
                           const div = t.currency === 'INR' ? usdInr : 1;
                           const runPartial = async (pct: number) => {
                             const exitFeeUsd =
@@ -3708,18 +3749,21 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
                               </td>
                               <td
                                 className={`py-2 px-2.5 text-right font-mono font-bold ${
-                                  mtmUsd >= 0
+                                  netMtmUsd >= 0
                                     ? 'text-emerald-600 dark:text-emerald-400'
                                     : 'text-rose-600 dark:text-rose-400'
                                 }`}
                               >
                                 <div>
-                                  {mtmUsd >= 0 ? '+' : ''}
-                                  {fmtUsd(mtmUsd)}
+                                  {netMtmUsd >= 0 ? '+' : ''}
+                                  {fmtUsd(netMtmUsd)}
                                 </div>
                                 <div className="text-[10px]">
                                   {roePct >= 0 ? '+' : ''}
                                   {roePct.toFixed(1)}% ROE
+                                </div>
+                                <div className="text-[9.5px] font-normal text-slate-400">
+                                  Fees -{fmtUsd(estFeesUsd)}
                                 </div>
                               </td>
                               <td className="py-2 px-2.5 text-right whitespace-nowrap">
@@ -3963,6 +4007,7 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
               closedTrades={closedTrades}
               startingCapitalUsd={simStartingCapitalUsd}
               currentEquityUsd={metrics.equityUsd}
+              dailyPnl={dailyPnl}
               onUpdateTradeNote={async (id, note) => {
                 await updateSimTradeTargets(id, { notes: note });
               }}
