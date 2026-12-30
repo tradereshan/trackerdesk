@@ -10,6 +10,11 @@ import { evaluateLocalSignalDecision } from '../utils/signalDecisionEngine';
 import { resolveLedgerWithPrices } from '../utils/signalLedger';
 import { detectEarlyBreakout } from '../utils/earlyBreakoutDetector';
 import { playEarlyIgnitionAlarm } from '../utils/sound';
+import {
+  loadExternalAlarmSettings,
+  sendFreeNtfyPush,
+  sendGmailAlertEmail,
+} from '../services/gmailAlerts';
 
 interface GlobalSimAlertWatcherProps {
   snapshotRows: FastInfoRow[];
@@ -336,6 +341,25 @@ export const GlobalSimAlertWatcher: React.FC<GlobalSimAlertWatcherProps> = ({
               onToast(
                 `Indicator Alert: ${al.symbol} (${entry.tf}) · ${res.detail}${al.label ? ` · ${al.label}` : ''}`
               );
+              const ext = loadExternalAlarmSettings();
+              if (ext.emailEnabled && ext.autoEmailOnIgnition && ext.recipientEmail) {
+                void sendGmailAlertEmail({
+                  to: ext.recipientEmail,
+                  subject: `[Alert] ${al.symbol} (${entry.tf}) — ${al.conditionKind}`,
+                  bodyText: `${al.symbol} (${entry.tf})\n${res.detail}${al.label ? `\nNote: ${al.label}` : ''}\nTime: ${new Date().toLocaleString()}`,
+                  dedupeKey: `${al.symbol}|${al.conditionKind}`,
+                });
+              }
+              if (ext.ntfyTopic && ext.ntfyTopic.length >= 4) {
+                void sendFreeNtfyPush({
+                  topic: ext.ntfyTopic,
+                  title: `${al.symbol} (${entry.tf}) Alert`,
+                  message: res.detail,
+                  urgent:
+                    al.conditionKind === 'EARLY_BREAKOUT_LONG' ||
+                    al.conditionKind === 'EARLY_BREAKDOWN_SHORT',
+                });
+              }
               triggerSimAlert(al.id)
                 .catch(() => undefined)
                 .finally(() => firingRef.current.delete(al.id));

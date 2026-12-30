@@ -1,7 +1,10 @@
 import type { Auth, GoogleAuthProvider, User } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-export const SCOPES = ['https://www.googleapis.com/auth/spreadsheets'] as const;
+export const SCOPES = [
+  'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/gmail.send',
+] as const;
 
 let isSigningIn = false;
 
@@ -180,6 +183,15 @@ export const getGoogleAccessToken = (): string | null => {
 
 export const clearGoogleAccessToken = (): void => {
   removeToken();
+};
+
+export const getGoogleUserEmail = async (): Promise<string | null> => {
+  try {
+    const rt = await loadAuthRuntime();
+    return rt.auth.currentUser?.email ?? null;
+  } catch {
+    return null;
+  }
 };
 
 export const googleLogout = async (): Promise<void> => {

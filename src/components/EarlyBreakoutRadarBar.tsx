@@ -6,6 +6,8 @@ import {
   ChevronDown,
   ChevronUp,
   LineChart,
+  Mail,
+  MessageCircle,
   Play,
   Radar,
   RefreshCw,
@@ -24,6 +26,15 @@ import {
   detectEarlyBreakout,
   updateEarlySignalWithLivePrice,
 } from '../utils/earlyBreakoutDetector';
+import {
+  ExternalAlarmSettings,
+  buildWhatsAppShareUrl,
+  loadExternalAlarmSettings,
+  saveExternalAlarmSettings,
+  sendFreeNtfyPush,
+  sendGmailAlertEmail,
+} from '../services/gmailAlerts';
+import { ExternalAlarmModal } from './ExternalAlarmModal';
 
 interface EarlyBreakoutRadarBarProps {
   assets: Asset[];
@@ -81,14 +92,18 @@ export const EarlyBreakoutRadarBar: React.FC<EarlyBreakoutRadarBarProps> = ({
   const [alarmLogs, setAlarmLogs] = useState<EarlyAlarmLogItem[]>([]);
   const [showLog, setShowLog] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<number>(0);
+  const [extSettings, setExtSettings] = useState<ExternalAlarmSettings>(() => loadExternalAlarmSettings());
+  const [extModalOpen, setExtModalOpen] = useState(false);
 
   const cooldownRef = useRef<Map<string, number>>(new Map());
   const armedRef = useRef(armed);
   const soundOnRef = useRef(soundOn);
   const minScoreRef = useRef(minScore);
+  const extSettingsRef = useRef(extSettings);
   armedRef.current = armed;
   soundOnRef.current = soundOn;
   minScoreRef.current = minScore;
+  extSettingsRef.current = extSettings;
 
   useEffect(() => {
     writeStorageJson(ALARM_SETTINGS_KEY, { armed, soundOn, minScore, tf });
@@ -141,6 +156,38 @@ export const EarlyBreakoutRadarBar: React.FC<EarlyBreakoutRadarBarProps> = ({
           });
         } catch {
           // ignore notification errors in sandboxed iframes
+        }
+      }
+
+      // Free external delivery on IGNITING signals (Gmail auto-email & ntfy.sh mobile push)
+      const ext = extSettingsRef.current;
+      if (sig.phase === 'IGNITING') {
+        const msgLines = [
+          `${sig.label} (${sig.tf}) — ${sig.phase} ${sig.direction}`,
+          `Current Price: ${fmtSetupPrice(sig.currentPrice)}`,
+          `Trigger Level: ${fmtSetupPrice(sig.triggerPrice)} (${sig.distancePct >= 0 ? '+' : ''}${sig.distancePct}%)`,
+          `Invalidation SL: ${fmtSetupPrice(sig.invalidationPrice)} | Target: ${fmtSetupPrice(sig.targetPrice)}`,
+          `Ignition Score: ${sig.ignitionScore}/100 · BB ${sig.bbWidthPctile}p · Vol ${sig.volRamp}×`,
+          sig.reasons.length ? `Signals: ${sig.reasons.join(' · ')}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        if (ext.emailEnabled && ext.autoEmailOnIgnition && ext.recipientEmail) {
+          void sendGmailAlertEmail({
+            to: ext.recipientEmail,
+            subject: `[${sig.direction}] ${sig.label} ${sig.tf} Early ${sig.direction === 'LONG' ? 'Breakout' : 'Breakdown'} (${sig.ignitionScore}/100)`,
+            bodyText: msgLines,
+            dedupeKey: `${sig.symbol}|${sig.direction}`,
+          });
+        }
+        if (ext.ntfyTopic && ext.ntfyTopic.length >= 4) {
+          void sendFreeNtfyPush({
+            topic: ext.ntfyTopic,
+            title: `EARLY ${sig.direction}: ${sig.label} (${sig.tf})`,
+            message: `${fmtSetupPrice(sig.currentPrice)} · Trig ${fmtSetupPrice(sig.triggerPrice)} · Score ${sig.ignitionScore}/100`,
+            urgent: true,
+          });
         }
       }
     },
@@ -368,6 +415,20 @@ export const EarlyBreakoutRadarBar: React.FC<EarlyBreakoutRadarBarProps> = ({
 
           <button
             type="button"
+            onClick={() => setExtModalOpen(true)}
+            title="Configure free Gmail email, ntfy phone push & WhatsApp 1-click alert sharing"
+            className={`px-2 py-1 rounded-md border cursor-pointer font-medium inline-flex items-center gap-1 ${
+              (extSettings.emailEnabled && extSettings.autoEmailOnIgnition) || extSettings.ntfyTopic
+                ? 'border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                : 'border-[var(--line)] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Mail className="w-3 h-3" />
+            <span>Email / WA</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               setArmed((a) => !a);
               onToast?.(!armed ? 'Early Breakout Alarm ARMED' : 'Early Breakout Alarm disarmed');
@@ -521,6 +582,18 @@ export const EarlyBreakoutRadarBar: React.FC<EarlyBreakoutRadarBarProps> = ({
                       Sim
                     </button>
                   )}
+                  <a
+                    href={buildWhatsAppShareUrl(
+                      `EARLY ${sig.direction === 'LONG' ? 'BREAKOUT' : 'BREAKDOWN'}: ${sig.label} (${sig.tf}) ${sig.phase}\nPrice: ${fmtSetupPrice(sig.currentPrice)} | Trigger: ${fmtSetupPrice(sig.triggerPrice)} (${sig.distancePct >= 0 ? '+' : ''}${sig.distancePct}%)\nSL: ${fmtSetupPrice(sig.invalidationPrice)} | Target: ${fmtSetupPrice(sig.targetPrice)}\nScore: ${sig.ignitionScore}/100`,
+                      extSettings.whatsappPhone
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Share this signal to WhatsApp (free)"
+                    className="inline-flex items-center justify-center px-2 py-1 rounded border border-green-500/35 bg-green-500/10 text-green-700 dark:text-green-300 hover:bg-green-500/20 text-[10px] font-semibold"
+                  >
+                    <MessageCircle className="w-3 h-3" />
+                  </a>
                 </div>
               </div>
             );
@@ -555,6 +628,17 @@ export const EarlyBreakoutRadarBar: React.FC<EarlyBreakoutRadarBarProps> = ({
           </div>
         </div>
       )}
+
+      <ExternalAlarmModal
+        open={extModalOpen}
+        settings={extSettings}
+        onClose={() => setExtModalOpen(false)}
+        onSave={(next) => {
+          setExtSettings(next);
+          saveExternalAlarmSettings(next);
+        }}
+        onToast={onToast}
+      />
     </section>
   );
 };
