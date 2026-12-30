@@ -135,3 +135,29 @@ export function playBreakoutAlertChime(force = false): void {
     type: 'sine',
   });
 }
+
+/** Urgent double-pulse early breakout/breakdown ignition alarm. */
+export function playEarlyIgnitionAlarm(direction: 'LONG' | 'SHORT', force = false): void {
+  if (!force && isGlobalSoundMuted()) return;
+  const ctx = resolveAudioContext();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime;
+    const freqs = direction === 'LONG' ? [660, 880, 1174.66] : [880, 660, 493.88];
+    freqs.forEach((freq, i) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = direction === 'LONG' ? 'triangle' : 'sawtooth';
+      o.frequency.setValueAtTime(freq, now + i * 0.11);
+      g.gain.setValueAtTime(0.001, now + i * 0.11);
+      g.gain.exponentialRampToValueAtTime(direction === 'LONG' ? 0.095 : 0.06, now + i * 0.11 + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.11 + 0.16);
+      o.connect(g);
+      g.connect(ctx.destination);
+      o.start(now + i * 0.11);
+      o.stop(now + i * 0.11 + 0.18);
+    });
+  } catch {
+    // ignore browser autoplay / audio restrictions
+  }
+}

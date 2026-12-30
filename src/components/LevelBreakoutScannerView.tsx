@@ -65,6 +65,7 @@ import { recordSignalLedgerEntry } from '../utils/signalLedger';
 import { BreakoutLiveChart } from './BreakoutLiveChart';
 import { BreakoutAlertModal } from './BreakoutAlertModal';
 import { BrokerConfigModal } from './BrokerConfigModal';
+import { EarlyBreakoutRadarBar } from './EarlyBreakoutRadarBar';
 import {
   BreakoutHeatmapOverlay,
   computeSetupIntensity,
@@ -1404,6 +1405,14 @@ export const LevelBreakoutScannerView: React.FC<LevelBreakoutScannerViewProps> =
           </div>
         </div>
       </section>
+
+      {/* Live Early Breakout / Breakdown Predictor & Auto-Alarm Console */}
+      <EarlyBreakoutRadarBar
+        assets={allAssets}
+        onSelectSymbol={onSelectSymbol}
+        onSimulateSymbol={onSimulateSymbol}
+        onToast={onToast}
+      />
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

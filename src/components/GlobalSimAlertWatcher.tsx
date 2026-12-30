@@ -8,6 +8,8 @@ import { atrArr, emaArr, priceIndicators, rsiArr } from '../utils/indicators';
 import { playPriceAlertChime } from '../utils/simAnalytics';
 import { evaluateLocalSignalDecision } from '../utils/signalDecisionEngine';
 import { resolveLedgerWithPrices } from '../utils/signalLedger';
+import { detectEarlyBreakout } from '../utils/earlyBreakoutDetector';
+import { playEarlyIgnitionAlarm } from '../utils/sound';
 
 interface GlobalSimAlertWatcherProps {
   snapshotRows: FastInfoRow[];
@@ -192,6 +194,28 @@ function evaluateTechnicalRule(
     };
   }
 
+  if (kind === 'EARLY_BREAKOUT_LONG' || kind === 'EARLY_BREAKDOWN_SHORT') {
+    const minScore = al.threshold ?? 66;
+    const wantDir = kind === 'EARLY_BREAKOUT_LONG' ? 'LONG' : 'SHORT';
+    const sig = detectEarlyBreakout({
+      symbol: al.symbol,
+      tf: al.tf || '15m',
+      candles,
+    });
+    if (
+      sig &&
+      sig.direction === wantDir &&
+      sig.ignitionScore >= minScore &&
+      (sig.phase === 'IGNITING' || sig.phase === 'PRESSING')
+    ) {
+      return {
+        triggered: true,
+        detail: `EARLY ${wantDir === 'LONG' ? 'BREAKOUT' : 'BREAKDOWN'} ${sig.phase} (${sig.ignitionScore}/100) · Trig ${sig.triggerPrice}`,
+      };
+    }
+    return { triggered: false, detail: '' };
+  }
+
   return { triggered: false, detail: '' };
 }
 
@@ -300,7 +324,15 @@ export const GlobalSimAlertWatcher: React.FC<GlobalSimAlertWatcherProps> = ({
               const res = evaluateTechnicalRule(al, candles);
               if (!res.triggered) continue;
               firingRef.current.add(al.id);
-              if (al.sound) playPriceAlertChime();
+              if (al.sound) {
+                if (al.conditionKind === 'EARLY_BREAKOUT_LONG') {
+                  playEarlyIgnitionAlarm('LONG');
+                } else if (al.conditionKind === 'EARLY_BREAKDOWN_SHORT') {
+                  playEarlyIgnitionAlarm('SHORT');
+                } else {
+                  playPriceAlertChime();
+                }
+              }
               onToast(
                 `Indicator Alert: ${al.symbol} (${entry.tf}) · ${res.detail}${al.label ? ` · ${al.label}` : ''}`
               );

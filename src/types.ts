@@ -528,7 +528,9 @@ export type AlertConditionKind =
   | 'LIQUIDITY_SWEEP_LONG'
   | 'LIQUIDITY_SWEEP_SHORT'
   | 'DECISION_LONG'
-  | 'DECISION_SHORT';
+  | 'DECISION_SHORT'
+  | 'EARLY_BREAKOUT_LONG'
+  | 'EARLY_BREAKDOWN_SHORT';
 
 export interface SimPriceAlert {
   id: string;

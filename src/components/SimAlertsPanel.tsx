@@ -50,6 +50,8 @@ const CONDITION_META: Record<
   LIQUIDITY_SWEEP_SHORT: { label: 'Liquidity Sweep Trap (Bear Reject)', dir: 'BELOW' },
   DECISION_LONG: { label: 'Decision Gate LONG (Take % ≥)', defaultThreshold: 60, thresholdLabel: 'Take % ≥', dir: 'ABOVE' },
   DECISION_SHORT: { label: 'Decision Gate SHORT (Take % ≥)', defaultThreshold: 60, thresholdLabel: 'Take % ≥', dir: 'BELOW' },
+  EARLY_BREAKOUT_LONG: { label: 'Early Breakout Ignition LONG (Pre-Break ≥)', defaultThreshold: 66, thresholdLabel: 'Score ≥', dir: 'ABOVE' },
+  EARLY_BREAKDOWN_SHORT: { label: 'Early Breakdown Ignition SHORT (Pre-Break ≥)', defaultThreshold: 66, thresholdLabel: 'Score ≥', dir: 'BELOW' },
 };
 
 export function formatAlertSummary(al: SimPriceAlert): string {
@@ -72,6 +74,8 @@ export function formatAlertSummary(al: SimPriceAlert): string {
   if (kind === 'LIQUIDITY_SWEEP_SHORT') return `Sweep Reject SHORT · ${tf}`;
   if (kind === 'DECISION_LONG') return `Decision LONG ≥${al.threshold ?? 60}% · ${tf}`;
   if (kind === 'DECISION_SHORT') return `Decision SHORT ≥${al.threshold ?? 60}% · ${tf}`;
+  if (kind === 'EARLY_BREAKOUT_LONG') return `Early Breakout LONG ≥${al.threshold ?? 66} · ${tf}`;
+  if (kind === 'EARLY_BREAKDOWN_SHORT') return `Early Breakdown SHORT ≥${al.threshold ?? 66} · ${tf}`;
   return `Vol ≥ ${al.threshold ?? 2.5}× 20-avg · ${tf}`;
 }
 
