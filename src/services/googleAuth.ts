@@ -167,6 +167,41 @@ export const initGoogleAuth = (
   };
 };
 
+export const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+
+export const isUnauthorizedDomainMessage = (msg: string | null | undefined): boolean =>
+  Boolean(msg && (msg.includes('unauthorized-domain') || msg.includes('Authorized domains')));
+
+export const formatGoogleAuthError = (err: unknown): string => {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+
+  if (code === 'auth/unauthorized-domain' || rawMsg.includes('auth/unauthorized-domain')) {
+    const host =
+      typeof window !== 'undefined' && window.location?.hostname
+        ? window.location.hostname
+        : 'this domain';
+    return `Domain "${host}" is not allowed in Firebase Authentication (auth/unauthorized-domain). Add "${host}" under Authentication → Settings → Authorized domains in Firebase Console for project ${firebaseConfig.projectId}, then retry.`;
+  }
+  if (code === 'auth/popup-blocked' || rawMsg.includes('auth/popup-blocked')) {
+    return 'Google sign-in pop-up was blocked by the browser. Please allow pop-ups for this site and try again.';
+  }
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    rawMsg.includes('auth/popup-closed-by-user')
+  ) {
+    return 'Google sign-in pop-up was closed before finishing. Please try again.';
+  }
+  if (code === 'auth/operation-not-allowed' || rawMsg.includes('auth/operation-not-allowed')) {
+    return `Google sign-in is not enabled in Firebase Authentication for project ${firebaseConfig.projectId}.`;
+  }
+  return rawMsg || 'Google sign-in was cancelled or blocked.';
+};
+
 export const googleSignIn = async (): Promise<{ user: User; accessToken: string }> => {
   try {
     isSigningIn = true;
@@ -178,6 +213,8 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
     }
     saveToken(credential.accessToken);
     return { user: result.user, accessToken: credential.accessToken };
+  } catch (err) {
+    throw new Error(formatGoogleAuthError(err));
   } finally {
     isSigningIn = false;
   }

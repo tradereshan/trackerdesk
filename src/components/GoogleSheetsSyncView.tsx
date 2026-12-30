@@ -37,6 +37,10 @@ import {
   findSnapshotQuote,
 } from '../services/liveQuote';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import {
+  FIREBASE_AUTH_SETTINGS_URL,
+  isUnauthorizedDomainMessage,
+} from '../services/googleAuth';
 import { fp } from '../utils/format';
 
 interface GoogleSheetsSyncViewProps {
@@ -415,8 +419,19 @@ export const GoogleSheetsSyncView: React.FC<GoogleSheetsSyncViewProps> = ({
         </div>
 
         {lastError && (
-          <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
-            <span>{lastError}</span>
+          <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 space-y-1.5">
+            <div>{lastError}</div>
+            {isUnauthorizedDomainMessage(lastError) && (
+              <a
+                href={FIREBASE_AUTH_SETTINGS_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold underline hover:opacity-80"
+              >
+                Open Firebase Auth Settings (Authorized domains)
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
           </div>
         )}
 

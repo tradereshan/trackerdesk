@@ -15,7 +15,12 @@ import {
   fetchDriveImageObjectUrl,
   searchDriveAlertScreenshots,
 } from '../services/googleDriveScreenshots';
-import { googleSignIn, hasCurrentGoogleScopes } from '../services/googleAuth';
+import {
+  FIREBASE_AUTH_SETTINGS_URL,
+  googleSignIn,
+  hasCurrentGoogleScopes,
+  isUnauthorizedDomainMessage,
+} from '../services/googleAuth';
 
 interface DriveScreenshotsPanelProps {
   onToast?: (msg: string) => void;
@@ -276,8 +281,21 @@ export const DriveScreenshotsPanel: React.FC<DriveScreenshotsPanelProps> = ({ on
       </div>
 
       {error && (
-        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
-          <span>{error}</span>
+        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-1 min-w-0">
+            <div>{error}</div>
+            {isUnauthorizedDomainMessage(error) && (
+              <a
+                href={FIREBASE_AUTH_SETTINGS_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold underline hover:opacity-80"
+              >
+                Open Firebase Auth Settings (Authorized domains)
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+          </div>
           {!connected && (
             <button
               type="button"

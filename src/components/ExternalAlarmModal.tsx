@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  ExternalLink,
   Loader2,
   Mail,
   MessageCircle,
@@ -15,9 +16,11 @@ import {
   sendGmailAlertEmail,
 } from '../services/gmailAlerts';
 import {
+  FIREBASE_AUTH_SETTINGS_URL,
   getGoogleUserEmail,
   googleSignIn,
   hasCurrentGoogleScopes,
+  isUnauthorizedDomainMessage,
 } from '../services/googleAuth';
 
 interface ExternalAlarmModalProps {
@@ -174,13 +177,24 @@ export const ExternalAlarmModal: React.FC<ExternalAlarmModalProps> = ({
         <div className="p-4 space-y-4 max-h-[75vh] overflow-y-auto text-xs">
           {notice && (
             <div
-              className={`rounded-lg border px-3 py-2 text-[11px] ${
+              className={`rounded-lg border px-3 py-2 text-[11px] space-y-1.5 ${
                 notice.kind === 'ok'
                   ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                   : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
               }`}
             >
-              {notice.text}
+              <div>{notice.text}</div>
+              {notice.kind === 'err' && isUnauthorizedDomainMessage(notice.text) && (
+                <a
+                  href={FIREBASE_AUTH_SETTINGS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold underline hover:opacity-80"
+                >
+                  Open Firebase Auth Settings (Authorized domains)
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
             </div>
           )}
 
