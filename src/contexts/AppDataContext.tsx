@@ -1025,29 +1025,42 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBound
 
   render() {
     if (this.state.hasError) {
+      const isStaleChunk =
+        this.state.message.includes('Failed to fetch dynamically imported module') ||
+        this.state.message.includes('error loading dynamically imported module') ||
+        this.state.message.includes('Importing a module script failed') ||
+        this.state.message.includes('ChunkLoadError');
       return (
         <div className="min-h-screen flex items-center justify-center bg-[var(--page)] text-[var(--text)] p-6">
           <div className="td-card p-6 max-w-md w-full space-y-3">
             <h2 className="text-base font-bold text-rose-600 dark:text-rose-400">
-              Something went wrong
+              {isStaleChunk ? 'New version available' : 'Something went wrong'}
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-300 font-mono break-words">
-              {this.state.message}
+              {isStaleChunk
+                ? 'A newer deployment is live, so this view needs a quick reload to load the latest files.'
+                : this.state.message}
             </p>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => this.setState({ hasError: false, message: '' })}
-                className="px-3.5 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 cursor-pointer"
-              >
-                Try again
-              </button>
+              {!isStaleChunk && (
+                <button
+                  type="button"
+                  onClick={() => this.setState({ hasError: false, message: '' })}
+                  className="px-3.5 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 cursor-pointer"
+                >
+                  Try again
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => window.location.reload()}
-                className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                  isStaleChunk
+                    ? 'bg-blue-600 text-white hover:bg-blue-700'
+                    : 'border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
               >
-                Reload workspace
+                {isStaleChunk ? 'Reload to update' : 'Reload workspace'}
               </button>
             </div>
           </div>
