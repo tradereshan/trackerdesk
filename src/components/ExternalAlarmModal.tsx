@@ -15,9 +15,9 @@ import {
   sendGmailAlertEmail,
 } from '../services/gmailAlerts';
 import {
-  getGoogleAccessToken,
   getGoogleUserEmail,
   googleSignIn,
+  hasCurrentGoogleScopes,
 } from '../services/googleAuth';
 
 interface ExternalAlarmModalProps {
@@ -36,7 +36,7 @@ export const ExternalAlarmModal: React.FC<ExternalAlarmModalProps> = ({
   onToast,
 }) => {
   const [draft, setDraft] = useState<ExternalAlarmSettings>(settings);
-  const [googleConnected, setGoogleConnected] = useState<boolean>(() => Boolean(getGoogleAccessToken()));
+  const [googleConnected, setGoogleConnected] = useState<boolean>(() => hasCurrentGoogleScopes());
   const [signedInEmail, setSignedInEmail] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [sendingEmail, setSendingEmail] = useState(false);
@@ -49,7 +49,7 @@ export const ExternalAlarmModal: React.FC<ExternalAlarmModalProps> = ({
     setDraft(settings);
     setConfirmTestEmail(false);
     setNotice(null);
-    setGoogleConnected(Boolean(getGoogleAccessToken()));
+    setGoogleConnected(hasCurrentGoogleScopes());
     getGoogleUserEmail().then((em) => {
       if (!em) return;
       setSignedInEmail(em);

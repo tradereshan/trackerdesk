@@ -4,12 +4,16 @@ import firebaseConfig from '../../firebase-applet-config.json';
 export const SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
   'https://www.googleapis.com/auth/gmail.send',
+  'https://www.googleapis.com/auth/drive.readonly',
 ] as const;
+
+const CURRENT_SCOPE_VERSION = 'sheets+gmail+drive-v1';
 
 let isSigningIn = false;
 
 const TOKEN_KEY = 'cd-google-sheets-token-v1';
 const TOKEN_AT_KEY = 'cd-google-sheets-token-at-v1';
+const TOKEN_SCOPE_VER_KEY = 'cd-google-scope-ver-v1';
 const CONFIG_HINT_KEY = 'cd-gsheets-config-v1';
 const TOKEN_TTL_MS = 50 * 60 * 1000; // 50 minutes TTL
 
@@ -26,11 +30,21 @@ let cachedAccessToken: string | null = (() => {
   return null;
 })();
 
+let cachedScopeVersion: string | null = (() => {
+  try {
+    return localStorage.getItem(TOKEN_SCOPE_VER_KEY);
+  } catch {
+    return null;
+  }
+})();
+
 const saveToken = (token: string) => {
   cachedAccessToken = token;
+  cachedScopeVersion = CURRENT_SCOPE_VERSION;
   try {
     localStorage.setItem(TOKEN_KEY, token);
     localStorage.setItem(TOKEN_AT_KEY, String(Date.now()));
+    localStorage.setItem(TOKEN_SCOPE_VER_KEY, CURRENT_SCOPE_VERSION);
   } catch {
     // ignore
   }
@@ -38,9 +52,11 @@ const saveToken = (token: string) => {
 
 const removeToken = () => {
   cachedAccessToken = null;
+  cachedScopeVersion = null;
   try {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(TOKEN_AT_KEY);
+    localStorage.removeItem(TOKEN_SCOPE_VER_KEY);
   } catch {
     // ignore
   }
@@ -69,7 +85,7 @@ function loadAuthRuntime(): Promise<AuthRuntime> {
       const provider = new fbAuth.GoogleAuthProvider();
       SCOPES.forEach((scope) => provider.addScope(scope));
       provider.setCustomParameters({
-        prompt: 'select_account',
+        prompt: 'consent select_account',
       });
       return {
         auth,
@@ -158,7 +174,7 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
     const result = await rt.signInWithPopup(rt.auth, rt.provider);
     const credential = rt.GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
-      throw new Error('Google sign-in completed, but no Sheets access token was returned.');
+      throw new Error('Google sign-in completed, but no Google access token was returned.');
     }
     saveToken(credential.accessToken);
     return { user: result.user, accessToken: credential.accessToken };
@@ -179,6 +195,16 @@ export const getGoogleAccessToken = (): string | null => {
     // ignore
   }
   return cachedAccessToken;
+};
+
+export const hasCurrentGoogleScopes = (): boolean => {
+  if (!getGoogleAccessToken()) return false;
+  try {
+    const savedVer = localStorage.getItem(TOKEN_SCOPE_VER_KEY) || cachedScopeVersion;
+    return savedVer === CURRENT_SCOPE_VERSION;
+  } catch {
+    return cachedScopeVersion === CURRENT_SCOPE_VERSION;
+  }
 };
 
 export const clearGoogleAccessToken = (): void => {

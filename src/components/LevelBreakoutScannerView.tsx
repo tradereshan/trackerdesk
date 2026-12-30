@@ -66,6 +66,7 @@ import { BreakoutLiveChart } from './BreakoutLiveChart';
 import { BreakoutAlertModal } from './BreakoutAlertModal';
 import { BrokerConfigModal } from './BrokerConfigModal';
 import { EarlyBreakoutRadarBar } from './EarlyBreakoutRadarBar';
+import { DriveScreenshotsPanel } from './DriveScreenshotsPanel';
 import {
   BreakoutHeatmapOverlay,
   computeSetupIntensity,
@@ -1413,6 +1414,9 @@ export const LevelBreakoutScannerView: React.FC<LevelBreakoutScannerViewProps> =
         onSimulateSymbol={onSimulateSymbol}
         onToast={onToast}
       />
+
+      {/* Auto-checked Google Drive Alert & Breakout Screenshots */}
+      <DriveScreenshotsPanel onToast={onToast} />
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
