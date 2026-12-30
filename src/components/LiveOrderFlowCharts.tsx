@@ -488,7 +488,9 @@ export const LiveOrderFlowCharts: React.FC<LiveOrderFlowChartsProps> = ({
     flushTimer = setInterval(() => {
       if (!document.hidden) flushTradesState();
     }, 350);
-    multiWhaleTimer = setInterval(() => fetchSymbolCrossExchangeWhales(false), 15000);
+    multiWhaleTimer = setInterval(() => {
+      if (!document.hidden) void fetchSymbolCrossExchangeWhales(false);
+    }, 15000);
     const onVis = () => {
       if (!document.hidden) {
         flushTradesState();

@@ -6,6 +6,8 @@ import { findSnapshotQuote } from '../services/liveQuote';
 import { loadKlines } from '../services/marketApi';
 import { atrArr, emaArr, priceIndicators, rsiArr } from '../utils/indicators';
 import { playPriceAlertChime } from '../utils/simAnalytics';
+import { evaluateLocalSignalDecision } from '../utils/signalDecisionEngine';
+import { resolveLedgerWithPrices } from '../utils/signalLedger';
 
 interface GlobalSimAlertWatcherProps {
   snapshotRows: FastInfoRow[];
@@ -82,6 +84,111 @@ function evaluateTechnicalRule(
     return {
       triggered: ratio >= mult,
       detail: `Volume ${ratio.toFixed(1)}× 20-bar avg (${last.c})`,
+    };
+  }
+
+  // Helper: 20-bar avg volume & recent swing high/low excluding current bar
+  const vStart = Math.max(0, n - 21);
+  let vSum = 0;
+  let vCnt = 0;
+  let swingHigh = -Infinity;
+  let swingLow = Infinity;
+  for (let i = vStart; i < n - 1; i++) {
+    vSum += candles[i].v;
+    vCnt++;
+    if (candles[i].h > swingHigh) swingHigh = candles[i].h;
+    if (candles[i].l < swingLow) swingLow = candles[i].l;
+  }
+  const avgVol20 = vCnt > 0 ? vSum / vCnt : 0;
+  const rvol = avgVol20 > 0 ? last.v / avgVol20 : 1;
+  const barRange = Math.max(1e-12, last.h - last.l);
+  const upperWick = (last.h - Math.max(last.o, last.c)) / barRange;
+  const lowerWick = (Math.min(last.o, last.c) - last.l) / barRange;
+
+  if (kind === 'BREAKOUT_CONFIRMED_LONG') {
+    const minRvol = al.threshold ?? 1.25;
+    const hit = last.c > swingHigh && prev.c <= swingHigh && rvol >= minRvol;
+    return {
+      triggered: hit,
+      detail: `Confirmed LONG breakout close ${last.c} > ${swingHigh.toPrecision(6)} · RVOL ${rvol.toFixed(2)}x`,
+    };
+  }
+  if (kind === 'BREAKOUT_CONFIRMED_SHORT') {
+    const minRvol = al.threshold ?? 1.25;
+    const hit = last.c < swingLow && prev.c >= swingLow && rvol >= minRvol;
+    return {
+      triggered: hit,
+      detail: `Confirmed SHORT breakdown close ${last.c} < ${swingLow.toPrecision(6)} · RVOL ${rvol.toFixed(2)}x`,
+    };
+  }
+
+  if (kind === 'RETEST_BOUNCE_LONG') {
+    const priorBreak = candles.slice(Math.max(0, n - 8), n - 1).some((b) => b.c > swingHigh * 1.0005);
+    const retest = priorBreak && last.l <= swingHigh * 1.004 && last.c > swingHigh && last.c >= last.o;
+    return {
+      triggered: retest,
+      detail: `Break & retest bounce LONG above ${swingHigh.toPrecision(6)} @ ${last.c}`,
+    };
+  }
+  if (kind === 'RETEST_BOUNCE_SHORT') {
+    const priorBreak = candles.slice(Math.max(0, n - 8), n - 1).some((b) => b.c < swingLow * 0.9995);
+    const retest = priorBreak && last.h >= swingLow * 0.996 && last.c < swingLow && last.c <= last.o;
+    return {
+      triggered: retest,
+      detail: `Break & retest rejection SHORT below ${swingLow.toPrecision(6)} @ ${last.c}`,
+    };
+  }
+
+  if (kind === 'LIQUIDITY_SWEEP_LONG') {
+    const swept = last.l < swingLow * 0.999 && last.c > swingLow && lowerWick >= 0.4;
+    return {
+      triggered: swept,
+      detail: `Bullish liquidity sweep reclaim of ${swingLow.toPrecision(6)} (wick ${(lowerWick * 100).toFixed(0)}%)`,
+    };
+  }
+  if (kind === 'LIQUIDITY_SWEEP_SHORT') {
+    const swept = last.h > swingHigh * 1.001 && last.c < swingHigh && upperWick >= 0.4;
+    return {
+      triggered: swept,
+      detail: `Bearish liquidity sweep reject above ${swingHigh.toPrecision(6)} (wick ${(upperWick * 100).toFixed(0)}%)`,
+    };
+  }
+
+  if (kind === 'DECISION_LONG' || kind === 'DECISION_SHORT') {
+    const minTakePct = al.threshold ?? 60;
+    const closes = candles.map((c) => c.c);
+    const e20 = emaArr(closes, 20)[n - 1];
+    const e50 = emaArr(closes, 50)[n - 1];
+    const rNow = rsiArr(candles, 14)[n - 1] ?? 50;
+    const isLongRule = kind === 'DECISION_LONG';
+    const dirSign = isLongRule ? 1 : -1;
+    const emaScore = last.c > e20 && e20 > e50 ? 68 : last.c < e20 && e20 < e50 ? -68 : 0;
+    const rsiScore = Math.max(-75, Math.min(75, (rNow - 50) * 3));
+    const flowScore = Math.max(-65, Math.min(65, (rvol - 1) * 65 * (last.c >= last.o ? 1 : -1)));
+    const comp = Math.round(emaScore * 0.45 + rsiScore * 0.3 + flowScore * 0.25);
+    const gate = evaluateLocalSignalDecision({
+      symbol: al.symbol,
+      tf: al.tf || '1h',
+      horizon: 'short',
+      horizonLabel: al.tf || '1h',
+      currentPrice: last.c,
+      regime: Math.abs(emaScore) > 40 ? (emaScore > 0 ? 'Trending Bull' : 'Trending Bear') : 'Range / Chop',
+      bias: comp >= 12 ? 'BULLISH' : comp <= -12 ? 'BEARISH' : 'NEUTRAL',
+      confidencePct: Math.min(88, 45 + Math.round(Math.abs(comp) * 0.55)),
+      compositeScore: comp,
+      factors: [
+        { name: 'EMA Trend', category: 'trend', score: emaScore, weight: 40, signal: emaScore > 10 ? 'Bullish' : emaScore < -10 ? 'Bearish' : 'Neutral', detail: '' },
+        { name: 'RSI Mom', category: 'flow', score: rsiScore, weight: 30, signal: rsiScore > 10 ? 'Bullish' : rsiScore < -10 ? 'Bearish' : 'Neutral', detail: '' },
+        { name: 'Vol Flow', category: 'pattern', score: flowScore, weight: 30, signal: flowScore > 10 ? 'Bullish' : flowScore < -10 ? 'Bearish' : 'Neutral', detail: '' },
+      ],
+    });
+    const takePct = Math.round(gate.decisions.takeSignal.probability * 100);
+    const aligned = isLongRule
+      ? comp >= 18 && dirSign * emaScore > 0
+      : comp <= -18 && dirSign * emaScore > 0;
+    return {
+      triggered: aligned && takePct >= minTakePct,
+      detail: `Decision Gate ${isLongRule ? 'LONG' : 'SHORT'} Take ${takePct}% (≥${minTakePct}%) · Fakeout ${gate.decisions.fakeoutRisk.score.toFixed(1)}/3`,
     };
   }
 
@@ -222,6 +329,23 @@ export const GlobalSimAlertWatcher: React.FC<GlobalSimAlertWatcherProps> = ({
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [activeIndicatorAlerts, triggerSimAlert, onToast]);
+
+  const lastLedgerResolveRef = useRef(0);
+  // Passively track open Signal Ledger entries against live snapshot prices
+  useEffect(() => {
+    if (!snapshotRows.length) return;
+    const now = Date.now();
+    if (now - lastLedgerResolveRef.current < 15000) return;
+    lastLedgerResolveRef.current = now;
+    const map: Record<string, number> = {};
+    for (const r of snapshotRows) {
+      const px = Number(r.price);
+      if (r.symbol && Number.isFinite(px) && px > 0) {
+        map[r.symbol.toUpperCase()] = px;
+      }
+    }
+    resolveLedgerWithPrices(map);
+  }, [snapshotRows]);
 
   return null;
 };

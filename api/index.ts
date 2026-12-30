@@ -5,6 +5,7 @@ import { gzip } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { GoogleGenAI, Type } from '@google/genai';
 import { registerCryptoInfoRoutes } from './cryptoInfo.ts';
+import { registerSignalDecisionRoutes } from './signalDecision.ts';
 
 
 type NewsCategoryKey = 'crypto' | 'nasdaq' | 'dollar' | 'crude' | 'india';
@@ -2937,7 +2938,9 @@ export function createApiApp(): express.Express {
       }
 
       if (!canGzip || raw.length < 1024) {
-        return origJson(body);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(raw);
+        return res;
       }
 
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -3799,6 +3802,7 @@ export function createApiApp(): express.Express {
   });
 
   registerCryptoInfoRoutes(app);
+  registerSignalDecisionRoutes(app);
 
   // Never allow /api/* routes or API middleware errors to fall through to HTML / Vite SPA fallback
   app.use('/api', (_req, res) => {

@@ -6,6 +6,7 @@ import { downloadLocal, readStorageJson, writeStorageJson } from '../utils/forma
 import { MAX_ALERT_AGE_MS, normalizeAlarmSymbol } from '../utils/alertDedupe';
 import { playBreakoutAlertChime } from '../utils/sound';
 import { atrArr, emaArr, rsiArr } from '../utils/indicators';
+import { evaluateLocalSignalDecision } from '../utils/signalDecisionEngine';
 
 function dedupeDeskAlertLogs(items: any[], now = Date.now()): any[] {
   const recent = (Array.isArray(items) ? items : [])
@@ -473,6 +474,7 @@ export const BreakoutDeskView: React.FC<BreakoutDeskViewProps> = ({
       return;
     }
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       setCountdownSec((prev) => {
         if (prev <= 1) {
           runScan();
@@ -1040,8 +1042,8 @@ export const BreakoutDeskView: React.FC<BreakoutDeskViewProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className={`border-b ${isDark ? 'border-slate-700 text-slate-400 bg-slate-900' : 'border-slate-200 text-slate-500 bg-white'}`}>
-                  {['Symbol', 'Dir', 'Price', '24h %', 'Level', 'Beyond', 'Score', 'Status', 'R:R', 'MTF', 'Funding', '24h Vol', 'Passed', 'Actions'].map((h, i) => (
-                    <th key={i} className={`py-2 px-2 sticky top-0 cursor-pointer font-semibold ${i === 13 ? 'text-right' : ''}`}>
+                  {['Symbol', 'Dir', 'Price', '24h %', 'Level', 'Beyond', 'Score', 'Status', 'Gate', 'R:R', 'MTF', 'Funding', '24h Vol', 'Passed', 'Actions'].map((h, i) => (
+                    <th key={i} className={`py-2 px-2 sticky top-0 cursor-pointer font-semibold ${i === 14 ? 'text-right' : ''}`}>
                       {h}
                     </th>
                   ))}
@@ -1071,6 +1073,63 @@ export const BreakoutDeskView: React.FC<BreakoutDeskViewProps> = ({
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${x.st === 'VALID' ? 'bg-green-100 text-green-800' : x.st === 'WATCH' ? 'bg-yellow-100 text-yellow-800' : x.st === 'NEAR' ? 'bg-blue-100 text-blue-800' : 'bg-red-100 text-red-800'}`}>
                             {x.st}
                           </span>
+                        </td>
+                        <td className="py-2 px-2 font-mono text-[10.5px] whitespace-nowrap">
+                          {(() => {
+                            const isBull = x.dir > 0;
+                            const fundPct = x.fund != null ? x.fund * 100 : null;
+                            const crowded =
+                              fundPct != null &&
+                              ((isBull && fundPct >= 0.06) || (!isBull && fundPct <= -0.05));
+                            const g = evaluateLocalSignalDecision({
+                              symbol: pairSym,
+                              tf: x.tf || '1h',
+                              horizon: 'short',
+                              horizonLabel: x.tf || '1h',
+                              currentPrice: x.plan.entry,
+                              regime: x.st === 'VALID' ? (isBull ? 'Trending Bull' : 'Trending Bear') : x.st === 'FAIL' ? 'Range / Chop' : 'Breakout Watch',
+                              bias: isBull ? 'BULLISH' : 'BEARISH',
+                              confidencePct: x.score,
+                              compositeScore: x.dir * Math.round((x.score - 30) * 1.1),
+                              divergenceKind: x.plan.failed ? (isBull ? 'Regular Bearish' : 'Regular Bullish') : 'None',
+                              factors: [
+                                { name: 'Score', category: 'structure', score: x.dir * Math.min(90, x.score), weight: 35, signal: isBull ? 'Bullish' : 'Bearish', detail: '' },
+                                { name: 'MTF', category: 'trend', score: x.dir * ((x.agree - 2) * 35), weight: 35, signal: x.agree >= 3 ? (isBull ? 'Bullish' : 'Bearish') : 'Neutral', detail: `${x.agree}/4` },
+                                { name: 'Checks', category: 'flow', score: x.dir * Math.round(((x.passed / Math.max(1, x.total)) - 0.5) * 140), weight: 30, signal: isBull ? 'Bullish' : 'Bearish', detail: `${x.passed}/${x.total}` },
+                              ],
+                              plans: [
+                                {
+                                  tag: 'Primary Plan',
+                                  title: x.st,
+                                  bias: isBull ? 'LONG' : 'SHORT',
+                                  probabilityPct: x.score,
+                                  entryZone: String(x.plan.entry),
+                                  stopLoss: x.plan.stop,
+                                  target1: x.plan.target,
+                                  target2: x.plan.target,
+                                  rrText: `1 : ${x.plan.rr.toFixed(2)}`,
+                                },
+                              ],
+                            });
+                            const takePct = Math.round(g.decisions.takeSignal.probability * 100);
+                            const fakeout = g.decisions.fakeoutRisk.score.toFixed(1);
+                            return (
+                              <span
+                                title={`Fakeout ${fakeout}/3 · ${g.decisions.recommendedAction.choice}${crowded ? ' · Crowded funding risk' : ''}`}
+                                className={`px-1.5 py-0.5 rounded font-semibold ${
+                                  crowded
+                                    ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                    : takePct >= 60
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                      : takePct >= 45
+                                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                        : 'bg-slate-500/10 text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {takePct}%{crowded ? ' ⚠' : ''}
+                              </span>
+                            );
+                          })()}
                         </td>
                         <td className="py-2 px-2">{x.plan.rr.toFixed(1)}</td>
                         <td className="py-2 px-2">{x.agree}/4</td>

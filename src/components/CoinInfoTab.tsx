@@ -336,6 +336,7 @@ export const CoinInfoTab: React.FC<CoinInfoTabProps> = ({
   );
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiCooldownSec, setAiCooldownSec] = useState<number>(0);
 
   const loadCoinAndEtfs = useCallback(async (targetSym: string, force = false) => {
     const q = `symbol=${encodeURIComponent(targetSym)}${force ? '&refresh=1' : ''}`;
@@ -399,6 +400,10 @@ export const CoinInfoTab: React.FC<CoinInfoTabProps> = ({
 
   const loadAiIntelligence = useCallback(
     async (targetSym: string, name: string, price: number | null, force = false) => {
+      if (aiCooldownSec > 0 && !force) {
+        setAiError(`AI rate limit / quota cooldown active (${aiCooldownSec}s). Using cached & fundamental fallback data.`);
+        return;
+      }
       if (!force) {
         const cachedAi = getCachedJsonSync<GeminiCoinIntelligencePayload>(
           `gemini-coin:${targetSym}`,
@@ -417,32 +422,43 @@ export const CoinInfoTab: React.FC<CoinInfoTabProps> = ({
       setAiLoading(true);
       setAiError(null);
       try {
-        const j = await cachedFetchJson<GeminiCoinIntelligencePayload>('/api/gemini/crypto-info', {
-          cacheKey: `gemini-coin:${targetSym}`,
-          ttlMs: 20 * 60_000,
-          persistKey: `gemini-coin:${targetSym}`,
-          persistTtlMs: 60 * 60_000,
-          force,
-          init: {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              symbol: targetSym,
-              name,
-              currentPrice: price,
-              force,
-            }),
-          },
-          validate: (d) => Boolean(d?.ok),
+        const res = await fetch('/api/gemini/crypto-info', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            symbol: targetSym,
+            name,
+            currentPrice: price,
+            force,
+          }),
         });
+        const j = await res.json();
+        if (!res.ok || !j?.ok) {
+          if (res.status === 429) {
+            const sec = Number(j?.retryAfterSec) || 30;
+            setAiCooldownSec(sec);
+            const timer = setInterval(() => {
+              setAiCooldownSec((c) => {
+                if (c <= 1) {
+                  clearInterval(timer);
+                  return 0;
+                }
+                return c - 1;
+              });
+            }, 1000);
+          }
+          throw new Error(j?.error || `Request failed with status ${res.status}`);
+        }
         setAiIntel(j);
+        setAiCooldownSec(0);
       } catch (err) {
-        setAiError(err instanceof Error ? err.message : 'Web intelligence request failed');
+        const msg = err instanceof Error ? err.message : 'Web intelligence request failed';
+        setAiError(msg);
       } finally {
         setAiLoading(false);
       }
     },
-    []
+    [aiCooldownSec]
   );
 
   const prefetchCoin = useCallback((pair: string) => {
@@ -1186,63 +1202,87 @@ export const CoinInfoTab: React.FC<CoinInfoTabProps> = ({
         {/* Left 7 Cols: Business Model, Protocol Revenue, Tokenomics & Ecosystem */}
         <div className="xl:col-span-7 space-y-4">
           <section className="td-card p-4 sm:p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
               <div className="flex items-center gap-2">
                 <Building2 className="w-4 h-4 text-blue-500" />
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
                   Business Model, Protocol &amp; Architecture
                 </h2>
               </div>
-              <button
-                type="button"
-                onClick={() => loadAiIntelligence(cleanSym, coinName, livePrice, true)}
-                disabled={aiLoading}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
-              >
-                <Sparkles className={`w-3 h-3 text-purple-500 ${aiLoading ? 'animate-pulse' : ''}`} />
-                <span>{aiLoading ? 'Researching Web...' : 'Update Web Research'}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                {aiCooldownSec > 0 && (
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                    AI Cooldown ({aiCooldownSec}s)
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => loadAiIntelligence(cleanSym, coinName, livePrice, true)}
+                  disabled={aiLoading || aiCooldownSec > 0}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                >
+                  <Sparkles className={`w-3 h-3 text-purple-500 ${aiLoading ? 'animate-pulse' : ''}`} />
+                  <span>{aiLoading ? 'Researching...' : 'Update AI Brief'}</span>
+                </button>
+              </div>
             </div>
 
             {aiLoading && !aiIntel && (
               <div className="p-3 rounded-lg border border-blue-500/20 bg-blue-500/5 text-xs font-mono text-blue-600 dark:text-blue-400">
-                Collecting live business details, institutional ETF briefs, and price targets via Google Search...
+                Querying Google Search &amp; Gemini intelligence for live business model, institutional flow &amp; protocol architecture...
               </div>
             )}
 
-            {aiError && !aiIntel && (
-              <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/5 text-xs text-amber-700 dark:text-amber-300">
-                Live AI web summary temporarily unavailable ({aiError}). Showing verified CoinGecko &amp; Binance fundamentals below.
+            {aiError && (
+              <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/5 text-xs text-amber-700 dark:text-amber-300 space-y-1">
+                <div className="font-semibold">AI Intelligence Notice</div>
+                <p>{aiError}</p>
+                <p className="text-[10.5px] opacity-80">Showing verified CoinGecko fundamentals and on-chain protocol specs below.</p>
               </div>
             )}
 
-            {aiIntel?.intelligence?.businessSummary && (
-              <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 space-y-2">
-                <div className="text-[10.5px] font-mono uppercase tracking-wider text-blue-600 dark:text-blue-400 font-bold">
-                  Executive Business Thesis
+            {/* 1. Executive Business Thesis */}
+            {aiIntel?.intelligence?.businessSummary ? (
+              <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] font-mono uppercase tracking-wider text-blue-600 dark:text-blue-400 font-bold">
+                    1. Executive Business &amp; Economic Thesis
+                  </span>
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                    AI Grounded
+                  </span>
                 </div>
                 <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
                   {aiIntel.intelligence.businessSummary}
                 </p>
                 {aiIntel.intelligence.revenueAndFeeModel && (
-                  <p className="text-xs text-slate-600 dark:text-slate-300 pt-2 border-t border-slate-200/60 dark:border-slate-800 leading-relaxed">
-                    <strong className="text-slate-800 dark:text-slate-100">Revenue &amp; Value Capture: </strong>
-                    {aiIntel.intelligence.revenueAndFeeModel}
-                  </p>
+                  <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800 space-y-1">
+                    <span className="text-[10.5px] font-mono uppercase tracking-wider text-emerald-600 dark:text-emerald-400 font-bold block">
+                      2. Protocol Revenue &amp; Value Capture Model
+                    </span>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {aiIntel.intelligence.revenueAndFeeModel}
+                    </p>
+                  </div>
                 )}
                 {aiIntel.intelligence.etfAndInstitutionalBrief && (
-                  <p className="text-xs text-slate-600 dark:text-slate-300 pt-1 leading-relaxed">
-                    <strong className="text-emerald-600 dark:text-emerald-400">ETF &amp; Institutional Flow: </strong>
-                    {aiIntel.intelligence.etfAndInstitutionalBrief}
-                  </p>
+                  <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800 space-y-1">
+                    <span className="text-[10.5px] font-mono uppercase tracking-wider text-purple-600 dark:text-purple-400 font-bold block">
+                      3. Institutional &amp; ETF Capital Flow Catalyst
+                    </span>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {aiIntel.intelligence.etfAndInstitutionalBrief}
+                    </p>
+                  </div>
                 )}
               </div>
-            )}
+            ) : null}
 
+            {/* 2. Protocol Architecture & Documentation */}
             {coinData?.description && (
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
-                  Protocol Documentation Summary
+              <div className="p-3.5 rounded-lg bg-slate-50/60 dark:bg-slate-900/40 border border-slate-200/70 dark:border-slate-800 space-y-2">
+                <div className="text-[10.5px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold">
+                  4. Protocol Technical Architecture &amp; Overview
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                   {showFullDesc || coinData.description.length <= 420
@@ -1255,19 +1295,19 @@ export const CoinInfoTab: React.FC<CoinInfoTabProps> = ({
                     onClick={() => setShowFullDesc(!showFullDesc)}
                     className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                   >
-                    {showFullDesc ? 'Show less' : 'Read full overview'}
+                    {showFullDesc ? 'Show less' : 'Read full architecture overview'}
                   </button>
                 )}
               </div>
             )}
 
-            {/* Adoption Highlights & Risks */}
+            {/* 3. Adoption Highlights & Risk Matrix */}
             {(aiIntel?.intelligence?.keyAdoptionHighlights?.length || aiIntel?.intelligence?.riskFactors?.length) ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {aiIntel.intelligence.keyAdoptionHighlights && aiIntel.intelligence.keyAdoptionHighlights.length > 0 && (
                   <div className="p-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5 space-y-1.5">
                     <div className="text-[11px] font-mono font-bold text-emerald-600 dark:text-emerald-400 uppercase">
-                      Ecosystem &amp; Adoption Drivers
+                      Ecosystem Growth Catalysts
                     </div>
                     <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-300">
                       {aiIntel.intelligence.keyAdoptionHighlights.map((pt, idx) => (
@@ -1284,7 +1324,7 @@ export const CoinInfoTab: React.FC<CoinInfoTabProps> = ({
                   <div className="p-3 rounded-lg border border-rose-500/20 bg-rose-500/5 space-y-1.5">
                     <div className="text-[11px] font-mono font-bold text-rose-600 dark:text-rose-400 uppercase flex items-center gap-1">
                       <AlertTriangle className="w-3 h-3" />
-                      Key Risks &amp; Headwinds
+                      Structural Risk Matrix
                     </div>
                     <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-300">
                       {aiIntel.intelligence.riskFactors.map((rk, idx) => (
@@ -1302,7 +1342,7 @@ export const CoinInfoTab: React.FC<CoinInfoTabProps> = ({
             {/* Categories / Sectors */}
             {coinData?.categories && coinData.categories.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <span className="text-[11px] font-mono text-slate-400 mr-1">Categories:</span>
+                <span className="text-[11px] font-mono text-slate-400 mr-1">Sectors:</span>
                 {coinData.categories.map((cat) => (
                   <span
                     key={cat}

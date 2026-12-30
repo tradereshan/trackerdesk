@@ -14,7 +14,15 @@ async function startServer() {
 
   if (IS_PROD) {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir, { index: false, maxAge: '7d', immutable: true }));
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        index: false,
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(express.static(distDir, { index: false, maxAge: '1h' }));
     app.get('*', (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));

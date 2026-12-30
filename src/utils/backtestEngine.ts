@@ -25,7 +25,8 @@ export type BacktestStrategyId =
   | 'mfi_obv_flow'
   | 'grid_arithmetic'
   | 'grid_geometric'
-  | 'grid_futures';
+  | 'grid_futures'
+  | 'esp_grid';
 
 export type BacktestDirection = 'both' | 'long' | 'short';
 export type GridFuturesBias = 'neutral' | 'long' | 'short';
@@ -232,6 +233,14 @@ export const BACKTEST_STRATEGIES: BacktestStrategyMeta[] = [
     tagline: 'Leveraged Directional Grid',
     description: 'Grid trading with Neutral, Long, or Short bias, leverage multiplier, and out-of-range SL protection.',
   },
+  {
+    id: 'esp_grid',
+    name: 'ESP High-Frequency Grid (esp_grid)',
+    category: 'grid',
+    group: 'grid',
+    tagline: '24h High/Low $50 Spacing & Pyramid Strategy',
+    description: 'Marks 24h High/Low range with fixed $50 spacing, starts trade at price + $50, min 0.002 BTC lot, 150x Shark Exchange margin, max 25 pyramid levels, 5 pt dip averaging, 100 pt TP or +60 pt net pyramid TP, and +10 pt trailing drop from high.',
+  },
 ];
 
 export interface BacktestConfig {
@@ -272,6 +281,19 @@ export interface BacktestConfig {
   gridBias: GridFuturesBias;
   gridLeverage: number;
   gridStopLossOutsidePct: number; // e.g. 5% outside lower/upper triggers emergency stop; 0 = none
+  // ESP Grid (esp_grid) advanced params
+  espSpacingUsd?: number; // $50 fixed spacing
+  espLotSize?: number; // min 0.002 BTC
+  espLeverage?: number; // 150x Shark Exchange
+  espFeeCoverPts?: number; // 40 pts covers fees (40 * 0.002 = $0.08)
+  espMaxPyramid?: number; // max 25 legs
+  espPyramidStepPts?: number; // +25 pts pyramid step
+  espAvgDipPts?: number; // 5 pt dip average step
+  espSingleTpPts?: number; // +100 pts individual TP
+  espPyramidNetTpPts?: number; // +60 pts net pyramid/avg TP
+  espTrailDipPts?: number; // +10 pts dip from extra high
+  espMaxRiskPct?: number; // < 1% max available fund risk (default 0.95%)
+  espTrailFlatAnchor?: boolean; // trail $50 anchor down on dips while flat
   // Optional broker & leverage overlay
   broker?: BrokerProfile | null;
   symbol?: string;
@@ -495,7 +517,7 @@ export interface BacktestResult {
 }
 
 export function isGridStrategy(id: BacktestStrategyId): boolean {
-  return id === 'grid_arithmetic' || id === 'grid_geometric' || id === 'grid_futures';
+  return id === 'grid_arithmetic' || id === 'grid_geometric' || id === 'grid_futures' || id === 'esp_grid';
 }
 
 export function defaultGridBoundsFromCandles(candles: Candle[], padPct = 8): { lower: number; upper: number } {
@@ -1833,9 +1855,406 @@ function runGridBacktest(candles: Candle[], config: BacktestConfig): BacktestRes
   );
 }
 
+function runEspGridBacktest(candles: Candle[], config: BacktestConfig): BacktestResult {
+  const n = candles.length;
+  const initialCapital = Math.max(10, config.initialCapital || 10000);
+  const leverage = Math.max(1, config.espLeverage ?? 150); // Shark Exchange 150x margin
+  const minLot = Math.max(0.002, config.espLotSize ?? 0.002); // Always trade min 0.002 BTC lot
+  const fixedSpacing = Math.max(1, config.espSpacingUsd ?? 50); // $50 fixed spacing
+  const feeCoverPts = Math.max(0, config.espFeeCoverPts ?? 40); // 40 * 0.002 = $0.08 fee cover
+  const maxPyramid = Math.min(50, Math.max(1, Math.floor(config.espMaxPyramid ?? 25))); // max 25 pyramid/scale legs
+  const pyramidStepPts = Math.max(1, config.espPyramidStepPts ?? 25); // +25 pt pyramid step
+  const avgDipPts = Math.max(1, config.espAvgDipPts ?? 5); // 5 pt dip averaging
+  const singleTpPts = Math.max(5, config.espSingleTpPts ?? 100); // 100 pt gap from opening
+  const pyramidNetTpPts = Math.max(5, config.espPyramidNetTpPts ?? 60); // +60 net gap in pyramid/avg
+  const trailDipPts = Math.max(1, config.espTrailDipPts ?? 10); // +10 dip from extra high
+  const maxRiskPct = Math.min(0.99, Math.max(0.1, config.espMaxRiskPct ?? 0.95)); // Strictly < 1% of available fund
+  const trailFlatAnchor = config.espTrailFlatAnchor !== false;
+
+  // Mark 24h High / Low range using timestamps (last 24h window) with fallback to 24 bars
+  const endTime = candles[n - 1].t;
+  const cutoff24h = endTime - 24 * 3_600_000;
+  let high24 = -Infinity;
+  let low24 = Infinity;
+  let count24 = 0;
+  for (let i = n - 1; i >= 0; i--) {
+    if (candles[i].t >= cutoff24h || count24 < 24) {
+      if (candles[i].h > high24) high24 = candles[i].h;
+      if (candles[i].l < low24) low24 = candles[i].l;
+      count24++;
+    } else {
+      break;
+    }
+  }
+  if (!Number.isFinite(high24) || !Number.isFinite(low24) || high24 <= low24) {
+    high24 = candles[n - 1].c + fixedSpacing * 5;
+    low24 = Math.max(1, candles[n - 1].c - fixedSpacing * 5);
+  }
+
+  // Build $50-spaced grid levels across the 24h High/Low range (capped at 60 display lines centered in range)
+  const gridPrices: number[] = [];
+  const startGridPx = Math.floor(low24 / fixedSpacing) * fixedSpacing;
+  const endGridPx = Math.ceil(high24 / fixedSpacing) * fixedSpacing;
+  const rawSteps = Math.max(1, Math.round((endGridPx - startGridPx) / fixedSpacing));
+  const displayStep = rawSteps > 60 ? Math.ceil(rawSteps / 60) * fixedSpacing : fixedSpacing;
+  for (let px = startGridPx; px <= endGridPx + 1e-6; px += displayStep) {
+    gridPrices.push(Number(px.toFixed(2)));
+  }
+  const gridFills = new Array<number>(gridPrices.length).fill(0);
+
+  const markGridFill = (px: number) => {
+    if (!gridPrices.length) return;
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let g = 0; g < gridPrices.length; g++) {
+      const d = Math.abs(gridPrices[g] - px);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = g;
+      }
+    }
+    gridFills[bestIdx]++;
+  };
+
+  let realizedPnlUsd = 0;
+  let totalFeesUsd = 0;
+  let barsInMarket = 0;
+  let tradeId = 1;
+  const trades: BacktestTrade[] = [];
+  const equityCurve: BacktestEquityPoint[] = [];
+
+  interface EspLeg {
+    entryIdx: number;
+    entryTime: number;
+    entryPrice: number;
+    qty: number;
+    kind: 'BASE' | 'PYRAMID' | 'AVERAGE';
+    legPeak: number;
+    trailArmed: boolean;
+    entryFee: number;
+    exitFeeEst: number;
+  }
+
+  let activeLegs: EspLeg[] = [];
+  let basketPeak = 0;
+  let basketTrailingArmed = false;
+  let highestLegEntry = 0;
+  let lowestLegEntry = Infinity;
+  let anchorPrice = candles[0].c;
+  let lastUtcDay = Math.floor(candles[0].t / 86_400_000);
+  const firstClose = candles[0].c || 1;
+  let lastSignalReason = 'ESP Grid initialized on 24h High/Low $50 spacing';
+
+  const calcFeePerSide = (qty: number) => (feeCoverPts / 2) * qty; // 20 * 0.002 = $0.04/side ($0.08 round-trip)
+
+  const openLeg = (
+    entryIdx: number,
+    entryTime: number,
+    price: number,
+    kind: 'BASE' | 'PYRAMID' | 'AVERAGE'
+  ) => {
+    const qty = minLot; // Always 0.002 BTC minimum lot
+    const eFee = calcFeePerSide(qty);
+    const xFee = calcFeePerSide(qty);
+    activeLegs.push({
+      entryIdx,
+      entryTime,
+      entryPrice: price,
+      qty,
+      kind,
+      legPeak: price,
+      trailArmed: false,
+      entryFee: eFee,
+      exitFeeEst: xFee,
+    });
+    markGridFill(price);
+    if (activeLegs.length === 1) {
+      basketPeak = price;
+      basketTrailingArmed = false;
+      highestLegEntry = price;
+      lowestLegEntry = price;
+    } else {
+      if (price > highestLegEntry) highestLegEntry = price;
+      if (price < lowestLegEntry) lowestLegEntry = price;
+      if (price > basketPeak) basketPeak = price;
+    }
+  };
+
+  const closeBasket = (legsToClose: EspLeg[], exitIdx: number, exitTime: number, exitPx: number, reason: string) => {
+    if (!legsToClose.length) return;
+    const totalQty = legsToClose.reduce((s, l) => s + l.qty, 0);
+    const weightedEntry =
+      totalQty > 0 ? legsToClose.reduce((s, l) => s + l.entryPrice * l.qty, 0) / totalQty : legsToClose[0].entryPrice;
+    const grossPnlUsd = legsToClose.reduce((s, l) => s + (exitPx - l.entryPrice) * l.qty, 0);
+    const feesUsd = legsToClose.reduce((s, l) => s + l.entryFee + l.exitFeeEst, 0);
+    const netPnlUsd = grossPnlUsd - feesUsd;
+    const notionalUsd = weightedEntry * totalQty;
+    const marginUsd = notionalUsd / leverage;
+
+    realizedPnlUsd += netPnlUsd;
+    totalFeesUsd += feesUsd;
+
+    const pyramids = legsToClose.filter((l) => l.kind === 'PYRAMID').length;
+    const averages = legsToClose.filter((l) => l.kind === 'AVERAGE').length;
+    const scaleEvents: BacktestScaleEvent[] = legsToClose
+      .slice(1)
+      .map((l) => ({
+        idx: l.entryIdx,
+        t: l.entryTime,
+        price: l.entryPrice,
+        kind: l.kind === 'PYRAMID' ? 'PYRAMID' : 'AVERAGE',
+        qty: l.qty,
+      }));
+
+    trades.push({
+      id: tradeId++,
+      side: 'LONG',
+      entryIdx: legsToClose[0].entryIdx,
+      exitIdx,
+      entryTime: legsToClose[0].entryTime,
+      exitTime,
+      entryPrice: weightedEntry,
+      exitPrice: exitPx,
+      qty: totalQty,
+      notionalUsd,
+      grossPnlUsd,
+      feesUsd,
+      netPnlUsd,
+      pnlPct: marginUsd > 0 ? (netPnlUsd / marginUsd) * 100 : 0,
+      reason,
+      legs: legsToClose.length,
+      pyramids,
+      averages,
+      scaleEvents,
+    });
+    markGridFill(exitPx);
+    lastSignalReason = reason;
+  };
+
+  for (let i = 0; i < n; i++) {
+    const bar = candles[i];
+    const utcDay = Math.floor(bar.t / 86_400_000);
+    if (utcDay !== lastUtcDay) {
+      lastUtcDay = utcDay;
+      if (activeLegs.length === 0) {
+        // New day start: mark anchor at day's first bar
+        anchorPrice = bar.o;
+      }
+    }
+
+    // Wait after 1st bar/minute on session start
+    if (i === 0) {
+      anchorPrice = bar.c;
+      equityCurve.push({
+        t: bar.t,
+        i,
+        equity: initialCapital,
+        drawdownPct: 0,
+        buyHoldEquity: initialCapital * (bar.c / firstClose),
+      });
+      continue;
+    }
+
+    const waypoints = bar.c >= bar.o ? [bar.o, bar.l, bar.h, bar.c] : [bar.o, bar.h, bar.l, bar.c];
+
+    for (const wp of waypoints) {
+      if (activeLegs.length > 0) {
+        if (wp > basketPeak) basketPeak = wp;
+        for (const leg of activeLegs) {
+          if (wp > leg.legPeak) leg.legPeak = wp;
+        }
+
+        const availableEq = Math.max(10, initialCapital + realizedPnlUsd);
+        const maxRiskUsd = availableEq * (maxRiskPct / 100); // Strictly < 1% of available funds
+
+        // Check total unrealized net PnL vs < 1% available fund risk guard
+        const openNetPnl = activeLegs.reduce(
+          (s, l) => s + (wp - l.entryPrice) * l.qty - (l.entryFee + l.exitFeeEst),
+          0
+        );
+        if (-openNetPnl >= maxRiskUsd) {
+          closeBasket(
+            activeLegs,
+            i,
+            bar.t,
+            wp,
+            `ESP <1% Fund Risk Guard (-$${Math.abs(openNetPnl).toFixed(2)} cap)`
+          );
+          activeLegs = [];
+          anchorPrice = wp;
+          continue;
+        }
+
+        // Check multi-leg pyramid / average net +60 pt TP + extra-high 10 pt dip trailing
+        if (activeLegs.length > 1) {
+          const totalQty = activeLegs.reduce((s, l) => s + l.qty, 0);
+          const avgEntry = activeLegs.reduce((s, l) => s + l.entryPrice * l.qty, 0) / totalQty;
+          const peakNetGap = basketPeak - avgEntry;
+          if (peakNetGap >= pyramidNetTpPts) {
+            basketTrailingArmed = true;
+          }
+          if (basketTrailingArmed && basketPeak - wp >= trailDipPts) {
+            const netGap = wp - avgEntry;
+            closeBasket(
+              activeLegs,
+              i,
+              bar.t,
+              wp,
+              `ESP ${activeLegs.length}L Basket Net TP (+${netGap.toFixed(1)} pts · Peak +${peakNetGap.toFixed(1)}, -${trailDipPts} dip)`
+            );
+            activeLegs = [];
+            anchorPrice = wp;
+            continue;
+          }
+        }
+
+        // Check individual trade +100 pt TP + extra-high 10 pt dip trailing
+        const remainingLegs: EspLeg[] = [];
+        const legsToCloseIndividually: EspLeg[] = [];
+        for (const leg of activeLegs) {
+          const peakGain = leg.legPeak - leg.entryPrice;
+          if (peakGain >= singleTpPts) {
+            leg.trailArmed = true;
+          }
+          if (leg.trailArmed && leg.legPeak - wp >= trailDipPts) {
+            legsToCloseIndividually.push(leg);
+          } else {
+            remainingLegs.push(leg);
+          }
+        }
+
+        if (legsToCloseIndividually.length > 0) {
+          for (const leg of legsToCloseIndividually) {
+            const gain = wp - leg.entryPrice;
+            const peakG = leg.legPeak - leg.entryPrice;
+            closeBasket(
+              [leg],
+              i,
+              bar.t,
+              wp,
+              `ESP Leg TP (+${gain.toFixed(1)} pts · Peak +${peakG.toFixed(1)}, -${trailDipPts} dip)`
+            );
+          }
+          activeLegs = remainingLegs;
+          if (activeLegs.length === 0) {
+            anchorPrice = wp;
+            continue;
+          }
+          highestLegEntry = Math.max(...activeLegs.map((l) => l.entryPrice));
+          lowestLegEntry = Math.min(...activeLegs.map((l) => l.entryPrice));
+        }
+      }
+
+      // Entry / Pyramid / Average logic
+      const availableEq = Math.max(10, initialCapital + realizedPnlUsd);
+      const maxRiskUsd = availableEq * (maxRiskPct / 100);
+      const usedMargin = activeLegs.reduce((s, l) => s + (l.qty * l.entryPrice) / leverage, 0);
+      const newLegMargin = (minLot * wp) / leverage;
+      const openUnrealizedNow = activeLegs.reduce(
+        (s, l) => s + (wp - l.entryPrice) * l.qty - (l.entryFee + l.exitFeeEst),
+        0
+      );
+
+      if (activeLegs.length === 0) {
+        const triggerPx = anchorPrice + fixedSpacing;
+        if (wp >= triggerPx) {
+          if (newLegMargin <= maxRiskUsd) {
+            const fillPx = Math.max(bar.l, Math.min(bar.h, triggerPx));
+            openLeg(i, bar.t, fillPx, 'BASE');
+          }
+        } else if (trailFlatAnchor && wp <= anchorPrice - fixedSpacing) {
+          anchorPrice = wp;
+        }
+      } else if (activeLegs.length < maxPyramid) {
+        const canScaleWithinRisk =
+          usedMargin + newLegMargin <= maxRiskUsd &&
+          -openUnrealizedNow + calcFeePerSide(minLot) * 2 < maxRiskUsd * 0.9;
+
+        if (canScaleWithinRisk) {
+          if (wp >= highestLegEntry + pyramidStepPts) {
+            openLeg(i, bar.t, wp, 'PYRAMID');
+          } else if (wp <= lowestLegEntry - avgDipPts) {
+            openLeg(i, bar.t, wp, 'AVERAGE');
+          }
+        }
+      }
+    }
+
+    if (activeLegs.length > 0) barsInMarket++;
+    const openUnrealized = activeLegs.reduce(
+      (s, l) => s + (bar.c - l.entryPrice) * l.qty - (l.entryFee + l.exitFeeEst),
+      0
+    );
+
+    const totalEq = Math.max(0, initialCapital + realizedPnlUsd + openUnrealized);
+    equityCurve.push({
+      t: bar.t,
+      i,
+      equity: totalEq,
+      drawdownPct: 0,
+      buyHoldEquity: initialCapital * (bar.c / firstClose),
+    });
+  }
+
+  const lastClose = candles[n - 1].c;
+  const finalUnrealized = activeLegs.reduce(
+    (s, l) => s + (lastClose - l.entryPrice) * l.qty - (l.entryFee + l.exitFeeEst),
+    0
+  );
+  const finalEquity = Math.max(0, initialCapital + realizedPnlUsd + finalUnrealized);
+  const buyHoldReturnPct = ((lastClose - firstClose) / firstClose) * 100;
+
+  const openHoldingQty = activeLegs.reduce((s, l) => s + l.qty, 0);
+  const gridLevels: GridLevelInfo[] = gridPrices.map((px, idx) => {
+    const legAtLevel = activeLegs.reduce(
+      (sum, leg) => (Math.abs(leg.entryPrice - px) <= displayStep / 2 ? sum + leg.qty : sum),
+      0
+    );
+    return {
+      index: idx + 1,
+      price: px,
+      fills: gridFills[idx],
+      holdingQty: legAtLevel > 0 ? legAtLevel : idx === 0 && openHoldingQty > 0 && gridPrices.length === 1 ? openHoldingQty : 0,
+    };
+  });
+
+  const roundTripFeeSample = feeCoverPts * minLot;
+  const sampleMargin = (minLot * lastClose) / leverage;
+
+  return finalizeMetrics(
+    'esp_grid',
+    initialCapital,
+    finalEquity,
+    buyHoldReturnPct,
+    trades,
+    equityCurve,
+    totalFeesUsd,
+    {
+      exposurePct: n > 0 ? (barsInMarket / n) * 100 : 0,
+      latestSignal: {
+        side: activeLegs.length > 0 ? 'LONG' : 'FLAT',
+        barIdx: n - 1,
+        time: candles[n - 1].t,
+        price: lastClose,
+        reason:
+          activeLegs.length > 0
+            ? `ESP ${activeLegs.length}L Open (${openHoldingQty.toFixed(3)} BTC · Peak ${basketPeak.toFixed(1)})`
+            : `${lastSignalReason} · Next trigger ${(anchorPrice + fixedSpacing).toFixed(1)}`,
+      },
+      realizedGridProfitUsd: realizedPnlUsd,
+      unrealizedPnlUsd: finalUnrealized,
+      gridLevels,
+      gridStepDesc: `$${fixedSpacing} Fixed ($${low24.toFixed(0)}–$${high24.toFixed(0)} 24h) · ${minLot} BTC @ ${leverage}x ($${sampleMargin.toFixed(2)} margin, $${roundTripFeeSample.toFixed(2)} fee)`,
+    }
+  );
+}
+
 export function runStrategyBacktest(candles: Candle[], config: BacktestConfig): BacktestResult {
   if (candles.length < 10) {
     throw new Error('At least 10 historical candles are required to run a backtest.');
+  }
+  if (config.strategyId === 'esp_grid') {
+    return runEspGridBacktest(candles, config);
   }
   if (isGridStrategy(config.strategyId)) {
     return runGridBacktest(candles, config);
@@ -1988,6 +2407,16 @@ function getGridAxesForStrategy(
         colParamLabel: 'Out Stop %',
         rows: counts.map((v) => ({ label: String(v), apply: () => ({ gridCount: v }) })),
         cols: stops.map((v) => ({ label: v === 0 ? 'Off' : `${v}%`, apply: () => ({ gridStopLossOutsidePct: v }) })),
+      };
+    }
+    case 'esp_grid': {
+      const pyrSteps = [15, 20, 25, 35, 50];
+      const avgDips = [3, 5, 8, 12, 15];
+      return {
+        rowParamLabel: 'Pyramid Step',
+        colParamLabel: 'Avg Dip',
+        rows: pyrSteps.map((v) => ({ label: `+${v} pts`, apply: () => ({ espPyramidStepPts: v }) })),
+        cols: avgDips.map((v) => ({ label: `-${v} pts`, apply: () => ({ espAvgDipPts: v }) })),
       };
     }
     default: {

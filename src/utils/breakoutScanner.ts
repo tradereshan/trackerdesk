@@ -16,6 +16,7 @@ import {
 import { loadKlines } from '../services/marketApi';
 import { computePositionMetrics, getDefaultBrokerById } from './brokerConfig';
 import { atrArr } from './indicators';
+import { evaluateLocalSignalDecision } from './signalDecisionEngine';
 
 export const SCAN_TIMEFRAMES: BreakoutTimeframe[] = ['5m', '15m', '1h', '4h', '1d'];
 
@@ -499,6 +500,61 @@ export function buildBreakoutSetupFromCandles(
       const riskRewardT1 = appliedRiskUsd > 0 ? Number((expectedReturnT1Usd / appliedRiskUsd).toFixed(2)) : 0;
       const riskRewardT2 = appliedRiskUsd > 0 ? Number((expectedReturnT2Usd / appliedRiskUsd).toFixed(2)) : 0;
 
+      // Detect Break-and-Retest confirmation vs Liquidity-Sweep (failed breakout trap)
+      const upperWickRatio = (last.h - Math.max(last.o, last.c)) / range;
+      const lowerWickRatio = (Math.min(last.o, last.c) - last.l) / range;
+      const lookbackBars = candles.slice(Math.max(0, n - 7), n - 1);
+
+      let setupPattern: NonNullable<BreakoutSetup['setupPattern']> =
+        status === 'BREAKOUT' ? 'FRESH_BREAKOUT' : 'COILING';
+      let trapRisk: NonNullable<BreakoutSetup['trapRisk']> =
+        volumeConfirmation === 'WEAK' ? 'MODERATE' : 'LOW';
+      let patternNote = '';
+
+      if (side === 'LONG') {
+        const sweptAbove =
+          (last.h > L * 1.0012 && last.c < L * 0.9995 && upperWickRatio >= 0.38) ||
+          (prev.h > L * 1.0012 && prev.c < L && last.c < L);
+        const retestHeld =
+          lookbackBars.some((b) => b.c > L * 1.0005) &&
+          last.l <= L + Math.max(atr14 * 0.55, L * 0.005) &&
+          last.c > L &&
+          last.c >= last.o;
+        if (sweptAbove) {
+          setupPattern = 'LIQUIDITY_SWEEP';
+          trapRisk = 'HIGH';
+          patternNote = 'Wick swept above resistance & closed back inside — trap risk';
+        } else if (retestHeld) {
+          setupPattern = 'BREAK_RETEST';
+          trapRisk = volumeConfirmation === 'WEAK' ? 'MODERATE' : 'LOW';
+          patternNote = 'Broke resistance, retested zone, and bounced green';
+        } else if (status === 'BREAKOUT' && upperWickRatio >= 0.5) {
+          trapRisk = 'HIGH';
+          patternNote = 'Long upper rejection wick on breakout candle';
+        }
+      } else {
+        const sweptBelow =
+          (last.l < L * 0.9988 && last.c > L * 1.0005 && lowerWickRatio >= 0.38) ||
+          (prev.l < L * 0.9988 && prev.c > L && last.c > L);
+        const retestHeld =
+          lookbackBars.some((b) => b.c < L * 0.9995) &&
+          last.h >= L - Math.max(atr14 * 0.55, L * 0.005) &&
+          last.c < L &&
+          last.c <= last.o;
+        if (sweptBelow) {
+          setupPattern = 'LIQUIDITY_SWEEP';
+          trapRisk = 'HIGH';
+          patternNote = 'Wick swept below support & closed back inside — trap risk';
+        } else if (retestHeld) {
+          setupPattern = 'BREAK_RETEST';
+          trapRisk = volumeConfirmation === 'WEAK' ? 'MODERATE' : 'LOW';
+          patternNote = 'Broke support, retested zone, and rejected red';
+        } else if (status === 'BREAKOUT' && lowerWickRatio >= 0.5) {
+          trapRisk = 'HIGH';
+          patternNote = 'Long lower absorption wick on breakdown candle';
+        }
+      }
+
       // Composite Quality Score (0 - 100)
       let score = 30;
       if (status === 'BREAKOUT') score += 20;
@@ -509,12 +565,87 @@ export function buildBreakoutSetupFromCandles(
       score += Math.min(12, lvl.touches * 3);
       score += Math.round((candleConvictionPct / 100) * 7);
       if (obvAligned) score += 5;
-      score = Math.max(15, Math.min(98, score));
+      if (setupPattern === 'BREAK_RETEST') score += 8;
+      else if (setupPattern === 'LIQUIDITY_SWEEP') score -= 18;
+      else if (trapRisk === 'HIGH') score -= 10;
+      score = Math.max(12, Math.min(98, score));
+
+      // Calibrated Decision Gate score derived directly from setup metrics
+      const dirSign = side === 'LONG' ? 1 : -1;
+      const volScore =
+        volumeConfirmation === 'CONFIRMED' ? 72 : volumeConfirmation === 'BUILDING' ? 28 : -32;
+      const patternScore =
+        setupPattern === 'BREAK_RETEST'
+          ? 78
+          : setupPattern === 'LIQUIDITY_SWEEP'
+            ? -68
+            : status === 'BREAKOUT'
+              ? 42
+              : 14;
+      const gateResult = evaluateLocalSignalDecision({
+        symbol: asset.s,
+        tf,
+        horizon: 'short',
+        horizonLabel: `${tf} breakout`,
+        currentPrice: price,
+        regime:
+          setupPattern === 'LIQUIDITY_SWEEP'
+            ? 'Range / Chop'
+            : status === 'BREAKOUT' && volumeConfirmation === 'CONFIRMED'
+              ? side === 'LONG'
+                ? 'Trending Bull'
+                : 'Trending Bear'
+              : status === 'BREAKOUT'
+                ? 'Breakout Watch'
+                : 'Coiled Squeeze',
+        bias: side === 'LONG' ? 'BULLISH' : 'BEARISH',
+        confidencePct: score,
+        compositeScore: dirSign * Math.round((score - 25) * 1.1),
+        ictZone:
+          setupPattern === 'BREAK_RETEST'
+            ? side === 'LONG'
+              ? 'Discount'
+              : 'Premium'
+            : 'Equilibrium',
+        divergenceKind: setupPattern === 'LIQUIDITY_SWEEP'
+          ? side === 'LONG'
+            ? 'Regular Bearish'
+            : 'Regular Bullish'
+          : 'None',
+        factors: [
+          { name: 'Level Structure', category: 'structure', score: dirSign * Math.min(85, lvl.touches * 22), weight: 25, signal: side === 'LONG' ? 'Bullish' : 'Bearish', detail: `${lvl.touches} touches` },
+          { name: 'Volume / RVOL', category: 'flow', score: dirSign * volScore, weight: 30, signal: volScore > 0 ? (side === 'LONG' ? 'Bullish' : 'Bearish') : 'Neutral', detail: `${rvol.toFixed(2)}x RVOL` },
+          { name: 'Candle Pattern', category: 'pattern', score: dirSign * patternScore, weight: 25, signal: patternScore > 0 ? (side === 'LONG' ? 'Bullish' : 'Bearish') : (side === 'LONG' ? 'Bearish' : 'Bullish'), detail: setupPattern },
+          { name: 'OBV & Close', category: 'trend', score: dirSign * (obvAligned ? candleConvictionPct - 15 : -25), weight: 20, signal: obvAligned ? (side === 'LONG' ? 'Bullish' : 'Bearish') : 'Neutral', detail: `${candleConvictionPct}% close` },
+        ],
+        plans: [
+          {
+            tag: 'Primary Plan',
+            title: `${side} ${status}`,
+            bias: side,
+            probabilityPct: score,
+            entryZone: `${fmtSetupPrice(entryZone[0])}-${fmtSetupPrice(entryZone[1])}`,
+            stopLoss,
+            target1,
+            target2,
+            rrText: `1 : ${riskRewardT1.toFixed(2)}`,
+          },
+        ],
+      });
+
+      const decisionGate: NonNullable<BreakoutSetup['decisionGate']> = {
+        action: gateResult.decisions.recommendedAction.choice,
+        takePct: Math.round(gateResult.decisions.takeSignal.probability * 100),
+        fakeoutScore: Number(gateResult.decisions.fakeoutRisk.score.toFixed(1)),
+        setupQuality: Number(gateResult.decisions.setupQuality.score.toFixed(1)),
+        sizing: gateResult.decisions.positionSizing.choice,
+      };
 
       const note =
-        status === 'BREAKOUT'
+        patternNote ||
+        (status === 'BREAKOUT'
           ? `${side === 'LONG' ? 'Upside' : 'Downside'} close through ${fmtSetupPrice(L)} (${lvl.touches} touches) · RVOL ${rvol.toFixed(2)}x`
-          : `Coiling ${absDistPct.toFixed(2)}% ${side === 'LONG' ? 'below' : 'above'} ${fmtSetupPrice(L)} (${lvl.touches} touches) · RVOL ${rvol.toFixed(2)}x`;
+          : `Coiling ${absDistPct.toFixed(2)}% ${side === 'LONG' ? 'below' : 'above'} ${fmtSetupPrice(L)} (${lvl.touches} touches) · RVOL ${rvol.toFixed(2)}x`);
 
       candidates.push({
         id: `${asset.s}-${tf}-${side}-${roundByRef(L, price)}`,
@@ -571,6 +702,10 @@ export function buildBreakoutSetupFromCandles(
         marginDivisor: posMetrics.marginDivisor,
         marginBlockedUsd: Number(posMetrics.marginBlockedUsd.toFixed(2)),
         estChargesUsd: Number(posMetrics.estChargesUsd.toFixed(2)),
+        setupPattern,
+        trapRisk,
+        patternNote: patternNote || undefined,
+        decisionGate,
       });
     }
   };

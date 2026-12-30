@@ -13,6 +13,8 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   Target,
   TrendingDown,
   TrendingUp,
@@ -43,6 +45,11 @@ import {
   TradeCaseScenario,
   evaluateMultiTimeframeOpportunity,
 } from '../utils/opportunityFinder';
+import { evaluateLocalSignalDecision } from '../utils/signalDecisionEngine';
+import {
+  evaluateBtcRegimeFromCandles,
+  evaluateRegimeGuard,
+} from '../utils/tradeRegimeGuard';
 import { readActiveBrokerId, readBrokerProfiles } from '../utils/brokerConfig';
 import { fmtCoinPrice, readStorageJson, writeStorageJson } from '../utils/format';
 import {
@@ -148,6 +155,7 @@ export const CryptoOpportunityFinderView: React.FC<CryptoOpportunityFinderViewPr
   const [horizonFilter, setHorizonFilter] = useState<HorizonFilter>('ALL');
   const [minProbPct, setMinProbPct] = useState<number>(52);
   const [onlyBreakoutOrSqueeze, setOnlyBreakoutOrSqueeze] = useState<boolean>(false);
+  const [onlyHighConviction, setOnlyHighConviction] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortBy, setSortBy] = useState<SortField>('prob');
   const [addInput, setAddInput] = useState<string>('');
@@ -318,6 +326,96 @@ export const CryptoOpportunityFinderView: React.FC<CryptoOpportunityFinderViewPr
     return out;
   }, [universeCoins, candlesMatrix, derivBySym, activeBroker]);
 
+  const btcRegime = useMemo(() => {
+    const btcPack = candlesMatrix['BTCUSDT'];
+    const c1h = btcPack?.['1h'];
+    if (c1h && c1h.length >= 30) return evaluateBtcRegimeFromCandles(c1h, '1h');
+    const c4h = btcPack?.['4h'];
+    if (c4h && c4h.length >= 30) return evaluateBtcRegimeFromCandles(c4h, '4h');
+    return null;
+  }, [candlesMatrix]);
+
+  const decisionMetaBySym = useMemo(() => {
+    const map: Record<
+      string,
+      {
+        takePct: number;
+        fakeoutScore: number;
+        actionLabel: string;
+        guardStatus: 'ALLOW' | 'CAUTION' | 'BLOCK';
+        guardBadge: string;
+        guardReason: string;
+      }
+    > = {};
+    for (const o of allOpportunities) {
+      const pred = o.individualPrediction;
+      const isBull = o.tradeSide === 'LONG';
+      const dirSign = isBull ? 1 : -1;
+      const tfScore = (tf: BreakoutTimeframe) => {
+        const cell = o.tfCells[tf];
+        return cell ? cell.compositeScore : 0;
+      };
+      const gate = evaluateLocalSignalDecision({
+        symbol: o.symbol,
+        tf: o.executionTf || '1h',
+        horizon: o.horizonStyle === 'Intraday' ? 'short' : o.horizonStyle === 'Position' ? 'macro' : 'swing',
+        horizonLabel: o.horizonStyle,
+        currentPrice: o.markPrice,
+        regime: pred?.regime || (o.squeezeFiringAny ? 'Breakout Watch' : o.hasActiveBreakout ? (isBull ? 'Trending Bull' : 'Trending Bear') : 'Range / Chop'),
+        bias: isBull ? 'BULLISH' : 'BEARISH',
+        confidencePct: o.winProbPct,
+        compositeScore: pred?.compositeScore ?? dirSign * (o.opportunityScore - 30),
+        htfAligned: o.htfAligned,
+        htfBias: o.htfAligned ? (isBull ? 'BULLISH' : 'BEARISH') : 'NEUTRAL',
+        factors: [
+          { name: '15m Flow', category: 'flow', score: tfScore('15m'), weight: 20, signal: tfScore('15m') >= 10 ? 'Bullish' : tfScore('15m') <= -10 ? 'Bearish' : 'Neutral', detail: '' },
+          { name: '1h Structure', category: 'structure', score: tfScore('1h'), weight: 30, signal: tfScore('1h') >= 10 ? 'Bullish' : tfScore('1h') <= -10 ? 'Bearish' : 'Neutral', detail: '' },
+          { name: '4h Trend', category: 'trend', score: tfScore('4h'), weight: 30, signal: tfScore('4h') >= 10 ? 'Bullish' : tfScore('4h') <= -10 ? 'Bearish' : 'Neutral', detail: '' },
+          { name: 'Breakout/Sqz', category: 'pattern', score: dirSign * (o.hasActiveBreakout || o.squeezeFiringAny ? 60 : 10), weight: 20, signal: isBull ? 'Bullish' : 'Bearish', detail: '' },
+        ],
+        plans: [
+          {
+            tag: 'Primary Plan',
+            title: o.strategyArchetype,
+            bias: o.tradeSide,
+            probabilityPct: o.winProbPct,
+            entryZone: String(o.markPrice),
+            stopLoss: o.stopLoss,
+            target1: o.target1,
+            target2: o.target2,
+            rrText: `1 : ${o.rr1.toFixed(2)}`,
+          },
+        ],
+      });
+      const guard = evaluateRegimeGuard({
+        symbol: o.symbol,
+        side: o.tradeSide === 'SHORT' ? 'SHORT' : 'LONG',
+        regime: btcRegime,
+        fundingRatePct: o.fundingRatePct,
+      });
+      const rawAction = gate.decisions.recommendedAction.choice;
+      const actionLabel =
+        rawAction === 'execute_long'
+          ? 'EXEC LONG'
+          : rawAction === 'execute_short'
+            ? 'EXEC SHORT'
+            : rawAction === 'scale_in'
+              ? 'SCALE IN'
+              : rawAction === 'wait_pullback'
+                ? 'WAIT RETEST'
+                : 'HOLD FLAT';
+      map[o.symbol] = {
+        takePct: Math.round(gate.decisions.takeSignal.probability * 100),
+        fakeoutScore: Number(gate.decisions.fakeoutRisk.score.toFixed(1)),
+        actionLabel,
+        guardStatus: guard.status,
+        guardBadge: guard.badge,
+        guardReason: guard.reason,
+      };
+    }
+    return map;
+  }, [allOpportunities, btcRegime]);
+
   const filteredOpportunities = useMemo(() => {
     const q = searchQuery.trim().toUpperCase();
     return allOpportunities
@@ -326,6 +424,10 @@ export const CryptoOpportunityFinderView: React.FC<CryptoOpportunityFinderViewPr
         if (horizonFilter !== 'ALL' && o.horizonStyle !== horizonFilter) return false;
         if (o.winProbPct < minProbPct) return false;
         if (onlyBreakoutOrSqueeze && !o.hasActiveBreakout && !o.squeezeFiringAny) return false;
+        if (onlyHighConviction) {
+          const meta = decisionMetaBySym[o.symbol];
+          if (!meta || meta.takePct < 55 || meta.guardStatus === 'BLOCK') return false;
+        }
         if (
           q &&
           !o.symbol.includes(q) &&
@@ -361,6 +463,8 @@ export const CryptoOpportunityFinderView: React.FC<CryptoOpportunityFinderViewPr
     horizonFilter,
     minProbPct,
     onlyBreakoutOrSqueeze,
+    onlyHighConviction,
+    decisionMetaBySym,
     searchQuery,
     sortBy,
   ]);
@@ -424,6 +528,42 @@ export const CryptoOpportunityFinderView: React.FC<CryptoOpportunityFinderViewPr
       activeBreakouts,
     };
   }, [allOpportunities, minProbPct]);
+
+  const liquidationCommandStats = useMemo(() => {
+    let totalOi = 0;
+    let totalVol = 0;
+    let negativeFundingCount = 0;
+    let positiveFundingCount = 0;
+    let topSqueezeCoin: CollectiveFuturesCoinSnapshot | null = null;
+    let maxFunding = 999;
+
+    universeCoins.forEach((c) => {
+      totalOi += c.openInterestUsd || 0;
+      totalVol += c.quoteVolume24h || 0;
+      if (c.fundingRate < 0) {
+        negativeFundingCount++;
+        if (c.fundingRate < maxFunding) {
+          maxFunding = c.fundingRate;
+          topSqueezeCoin = c;
+        }
+      } else {
+        positiveFundingCount++;
+      }
+    });
+
+    const longLiqEst = totalOi * 0.042;
+    const shortLiqEst = totalOi * 0.038;
+
+    return {
+      totalOi,
+      totalVol,
+      negativeFundingCount,
+      positiveFundingCount,
+      topSqueezeCoin: topSqueezeCoin as CollectiveFuturesCoinSnapshot | null,
+      longLiqEst,
+      shortLiqEst,
+    };
+  }, [universeCoins]);
 
   const simulateCase = (opp: OpportunityCandidate, c: TradeCaseScenario) => {
     if (!onSimulateSymbol) return;
@@ -676,6 +816,20 @@ export const CryptoOpportunityFinderView: React.FC<CryptoOpportunityFinderViewPr
               Breakout / Squeeze Only
             </button>
 
+            <button
+              type="button"
+              onClick={() => setOnlyHighConviction((v) => !v)}
+              title="Filter to Decision Gate Take ≥ 55% and not blocked by BTC/Funding Guard"
+              className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors inline-flex items-center gap-1 ${
+                onlyHighConviction
+                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                  : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <ShieldCheck className="w-3 h-3" />
+              <span>Gate ≥ 55%</span>
+            </button>
+
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
@@ -705,6 +859,59 @@ export const CryptoOpportunityFinderView: React.FC<CryptoOpportunityFinderViewPr
                 <span>Add</span>
               </button>
             </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Institutional Liquidation Command Ribbon */}
+      <section className="td-card p-3.5 bg-gradient-to-r from-slate-900 via-slate-900/95 to-slate-950 text-slate-100 border-slate-800 space-y-2 shadow-lg">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-800">
+          <div className="flex items-center gap-2">
+            <Flame className="w-4 h-4 text-amber-500 animate-pulse" />
+            <h2 className="font-bold text-xs sm:text-sm tracking-wide uppercase text-amber-400">
+              Institutional Liquidation Command &amp; Cascade Matrix
+            </h2>
+          </div>
+          <div className="flex items-center gap-3 font-mono text-[11px] text-slate-400">
+            <span>Aggregated OI: <strong className="text-slate-200">{fmtUsdCompact(liquidationCommandStats.totalOi)}</strong></span>
+            <span>·</span>
+            <span>24h Vol: <strong className="text-slate-200">{fmtUsdCompact(liquidationCommandStats.totalVol)}</strong></span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1 text-xs">
+          <div className="p-2.5 rounded-lg bg-slate-800/60 border border-slate-700/60 space-y-1">
+            <div className="text-[10.5px] text-slate-400 font-medium">Estimated Long Flush Risk Pool</div>
+            <div className="font-mono font-bold text-rose-400 text-sm">
+              ~{fmtUsdCompact(liquidationCommandStats.longLiqEst)}
+            </div>
+            <div className="text-[10px] text-slate-400">High leverage longs vulnerable to cascade</div>
+          </div>
+
+          <div className="p-2.5 rounded-lg bg-slate-800/60 border border-slate-700/60 space-y-1">
+            <div className="text-[10.5px] text-slate-400 font-medium">Estimated Short Squeeze Pool</div>
+            <div className="font-mono font-bold text-emerald-400 text-sm">
+              ~{fmtUsdCompact(liquidationCommandStats.shortLiqEst)}
+            </div>
+            <div className="text-[10px] text-slate-400">Aggressive shorts primed for buy-back spike</div>
+          </div>
+
+          <div className="p-2.5 rounded-lg bg-slate-800/60 border border-slate-700/60 space-y-1">
+            <div className="text-[10.5px] text-slate-400 font-medium">Funding Rate Skew</div>
+            <div className="font-mono font-bold text-slate-200 text-sm flex items-center gap-2">
+              <span className="text-emerald-400">{liquidationCommandStats.negativeFundingCount} Negative</span>
+              <span className="text-slate-500">/</span>
+              <span className="text-rose-400">{liquidationCommandStats.positiveFundingCount} Positive</span>
+            </div>
+            <div className="text-[10px] text-slate-400">Negative skew signals heavy short absorption</div>
+          </div>
+
+          <div className="p-2.5 rounded-lg bg-slate-800/60 border border-slate-700/60 space-y-1">
+            <div className="text-[10.5px] text-slate-400 font-medium">Top Squeeze Candidate</div>
+            <div className="font-mono font-bold text-blue-400 text-sm truncate">
+              {liquidationCommandStats.topSqueezeCoin ? liquidationCommandStats.topSqueezeCoin.symbol : 'Scanning…'}
+            </div>
+            <div className="text-[10px] text-slate-400">Highest short crowding &amp; liq vulnerability</div>
           </div>
         </div>
       </section>
@@ -941,6 +1148,38 @@ export const CryptoOpportunityFinderView: React.FC<CryptoOpportunityFinderViewPr
                             <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
                               OI {fmtUsdCompact(opp.openInterestUsd)} · Fund {fmtPct(opp.fundingRatePct, 3)}
                             </span>
+                            {decisionMetaBySym[opp.symbol] && (() => {
+                              const dm = decisionMetaBySym[opp.symbol];
+                              return (
+                                <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold">
+                                  <span
+                                    title={`Decision Gate: ${dm.actionLabel} · Fakeout Risk ${dm.fakeoutScore}/3`}
+                                    className={`px-1.5 py-0.5 rounded border ${
+                                      dm.takePct >= 60
+                                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                                        : dm.takePct >= 45
+                                          ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25'
+                                          : 'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-400/25'
+                                    }`}
+                                  >
+                                    {dm.actionLabel} · {dm.takePct}%
+                                  </span>
+                                  {dm.guardStatus !== 'ALLOW' && (
+                                    <span
+                                      title={dm.guardReason}
+                                      className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border ${
+                                        dm.guardStatus === 'BLOCK'
+                                          ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                                          : 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25'
+                                      }`}
+                                    >
+                                      <ShieldAlert className="w-2.5 h-2.5" />
+                                      {dm.guardBadge}
+                                    </span>
+                                  )}
+                                </span>
+                              );
+                            })()}
                           </div>
                         </div>
 

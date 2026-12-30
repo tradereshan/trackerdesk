@@ -1,17 +1,29 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, Calculator, Coins, Compass, FlaskConical, LineChart, Play, Receipt, Scale, Settings2, TrendingUp } from 'lucide-react';
 import { Candle, FastInfoRow, PageSheetTable, SimPrefillTarget, SymbolSource } from '../types';
 import { MACRO_GROUP_LABEL, MACRO_NAME } from '../services/symbols';
 import { getUsdInrRate } from '../services/liveQuote';
 import { usePublishPageSheet } from '../hooks/usePublishPageSheet';
 import { usePersistedString } from '../hooks/usePersistedState';
-import { LastBacktestSnapshot } from '../utils/backtestEngine';
+import type { LastBacktestSnapshot } from '../utils/backtestEngine';
 import { DisplayCurrency, fmtMoney } from '../utils/format';
-import { BrokerConfigurationSection } from './BrokerConfigurationSection';
-import { BrokerMarginCalculator } from './BrokerMarginCalculator';
-import { StrategyBacktester } from './StrategyBacktester';
-import { TaxBrokerageEstimatorPanel } from './TaxBrokerageEstimatorPanel';
-import { MonteCarloPanel } from './MonteCarloPanel';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+
+const BrokerConfigurationSection = lazyWithRetry(() =>
+  import('./BrokerConfigurationSection').then((m) => ({ default: m.BrokerConfigurationSection }))
+);
+const BrokerMarginCalculator = lazyWithRetry(() =>
+  import('./BrokerMarginCalculator').then((m) => ({ default: m.BrokerMarginCalculator }))
+);
+const StrategyBacktester = lazyWithRetry(() =>
+  import('./StrategyBacktester').then((m) => ({ default: m.StrategyBacktester }))
+);
+const TaxBrokerageEstimatorPanel = lazyWithRetry(() =>
+  import('./TaxBrokerageEstimatorPanel').then((m) => ({ default: m.TaxBrokerageEstimatorPanel }))
+);
+const MonteCarloPanel = lazyWithRetry(() =>
+  import('./MonteCarloPanel').then((m) => ({ default: m.MonteCarloPanel }))
+);
 
 export type ToolTab = 'position' | 'monteCarlo' | 'taxFee' | 'margin' | 'brokers' | 'backtest' | 'compound' | 'fxMatrix' | 'pivots';
 
@@ -1116,49 +1128,51 @@ export const TradingToolsView: React.FC<TradingToolsViewProps> = ({
         </section>
       )}
 
-      {/* TAB: NSE / CRYPTO TAX & BROKERAGE ESTIMATOR */}
-      {tab === 'taxFee' && <TaxBrokerageEstimatorPanel />}
+      <Suspense fallback={<div className="td-card p-6 text-xs text-slate-500 dark:text-slate-400">Loading tool module…</div>}>
+        {/* TAB: NSE / CRYPTO TAX & BROKERAGE ESTIMATOR */}
+        {tab === 'taxFee' && <TaxBrokerageEstimatorPanel />}
 
-      {/* TAB 2: VISUAL BROKER MARGIN CALCULATOR */}
-      {tab === 'margin' && (
-        <BrokerMarginCalculator
-          snapshotRows={snapshotRows}
-          onOpenBrokerConfig={() => setTab('brokers')}
-          onToast={onToast}
-        />
-      )}
+        {/* TAB 2: VISUAL BROKER MARGIN CALCULATOR */}
+        {tab === 'margin' && (
+          <BrokerMarginCalculator
+            snapshotRows={snapshotRows}
+            onOpenBrokerConfig={() => setTab('brokers')}
+            onToast={onToast}
+          />
+        )}
 
-      {/* TAB 5: BROKER CONFIGURATION & CUSTOM FORMULAE */}
-      {tab === 'brokers' && (
-        <BrokerConfigurationSection
-          snapshotRows={snapshotRows}
-          activeSym={activeSym}
-          onToast={onToast}
-        />
-      )}
+        {/* TAB 5: BROKER CONFIGURATION & CUSTOM FORMULAE */}
+        {tab === 'brokers' && (
+          <BrokerConfigurationSection
+            snapshotRows={snapshotRows}
+            activeSym={activeSym}
+            onToast={onToast}
+          />
+        )}
 
-      {/* TAB: MONTE CARLO RISK & DRAWDOWN SIMULATOR */}
-      {tab === 'monteCarlo' && (
-        <MonteCarloPanel initialBacktest={mcSnapshot} onToast={onToast} />
-      )}
+        {/* TAB: MONTE CARLO RISK & DRAWDOWN SIMULATOR */}
+        {tab === 'monteCarlo' && (
+          <MonteCarloPanel initialBacktest={mcSnapshot} onToast={onToast} />
+        )}
 
-      {/* TAB 6: STRATEGY & GRID BACKTESTER */}
-      {tab === 'backtest' && (
-        <StrategyBacktester
-          activeSym={activeSym}
-          activeSrc={activeSrc}
-          activeMarket={activeMarket}
-          activeTf={activeTf}
-          theme={theme}
-          onSelectSymbol={onSelectSymbol}
-          onSimulateSymbol={onSimulateSymbol}
-          onOpenMonteCarlo={(snap) => {
-            setMcSnapshot(snap);
-            setTab('monteCarlo');
-          }}
-          onToast={onToast}
-        />
-      )}
+        {/* TAB 6: STRATEGY & GRID BACKTESTER */}
+        {tab === 'backtest' && (
+          <StrategyBacktester
+            activeSym={activeSym}
+            activeSrc={activeSrc}
+            activeMarket={activeMarket}
+            activeTf={activeTf}
+            theme={theme}
+            onSelectSymbol={onSelectSymbol}
+            onSimulateSymbol={onSimulateSymbol}
+            onOpenMonteCarlo={(snap) => {
+              setMcSnapshot(snap);
+              setTab('monteCarlo');
+            }}
+            onToast={onToast}
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

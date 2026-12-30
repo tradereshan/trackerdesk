@@ -520,7 +520,15 @@ export type AlertConditionKind =
   | 'EMA_DEATH'
   | 'SUPERTREND_BULL'
   | 'SUPERTREND_BEAR'
-  | 'VOL_SPIKE';
+  | 'VOL_SPIKE'
+  | 'BREAKOUT_CONFIRMED_LONG'
+  | 'BREAKOUT_CONFIRMED_SHORT'
+  | 'RETEST_BOUNCE_LONG'
+  | 'RETEST_BOUNCE_SHORT'
+  | 'LIQUIDITY_SWEEP_LONG'
+  | 'LIQUIDITY_SWEEP_SHORT'
+  | 'DECISION_LONG'
+  | 'DECISION_SHORT';
 
 export interface SimPriceAlert {
   id: string;
@@ -620,6 +628,16 @@ export interface BreakoutSetup {
   marginDivisor?: number;
   marginBlockedUsd?: number;
   estChargesUsd?: number;
+  setupPattern?: 'FRESH_BREAKOUT' | 'BREAK_RETEST' | 'LIQUIDITY_SWEEP' | 'COILING';
+  trapRisk?: 'LOW' | 'MODERATE' | 'HIGH';
+  patternNote?: string;
+  decisionGate?: {
+    action: string;
+    takePct: number;
+    fakeoutScore: number;
+    setupQuality: number;
+    sizing: string;
+  };
 }
 
 export type VolatilityRegime = 'EXTREME_SPIKE' | 'ELEVATED' | 'SQUEEZE' | 'NORMAL';

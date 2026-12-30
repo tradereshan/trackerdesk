@@ -18,6 +18,8 @@ import {
   RefreshCw,
   Search,
   Settings2,
+  ShieldAlert,
+  ShieldCheck,
   Star,
   Volume2,
   Zap,
@@ -53,6 +55,13 @@ import {
   scanBreakoutUniverse,
 } from '../utils/breakoutScanner';
 import { subscribeMiniTickers } from '../services/binanceWs';
+import { loadKlines } from '../services/marketApi';
+import {
+  BtcRegimeSnapshot,
+  evaluateBtcRegimeFromCandles,
+  evaluateRegimeGuard,
+} from '../utils/tradeRegimeGuard';
+import { recordSignalLedgerEntry } from '../utils/signalLedger';
 import { BreakoutLiveChart } from './BreakoutLiveChart';
 import { BreakoutAlertModal } from './BreakoutAlertModal';
 import { BrokerConfigModal } from './BrokerConfigModal';
@@ -158,6 +167,9 @@ export const LevelBreakoutScannerView: React.FC<LevelBreakoutScannerViewProps> =
   const [sideFilter, setSideFilter] = useState<SideFilter>('all');
   const [volConfirmedOnly, setVolConfirmedOnly] = useState<boolean>(false);
   const [volAlertsOnly, setVolAlertsOnly] = useState<boolean>(false);
+  const [hideTraps, setHideTraps] = useState<boolean>(false);
+  const [highConvictionOnly, setHighConvictionOnly] = useState<boolean>(false);
+  const [btcRegime, setBtcRegime] = useState<BtcRegimeSnapshot | null>(null);
   const [showHistoricalBreakouts, setShowHistoricalBreakouts] = useState<boolean>(false);
   const [showWinRate, setShowWinRate] = useState<boolean>(false);
   const [showHeatmap, setShowHeatmap] = useState<boolean>(true);
@@ -366,18 +378,46 @@ export const LevelBreakoutScannerView: React.FC<LevelBreakoutScannerViewProps> =
     setLoading(true);
     setProgress({ done: 0, total: allAssets.length * SCAN_TIMEFRAMES.length });
     try {
-      const result = await scanBreakoutUniverse({
-        assets: allAssets,
-        timeframes: SCAN_TIMEFRAMES,
-        lotSize,
-        maxRiskUsd,
-        broker: activeBroker,
-        onProgress: (done, total) => setProgress({ done, total }),
-      });
+      const [result, btcCandles] = await Promise.all([
+        scanBreakoutUniverse({
+          assets: allAssets,
+          timeframes: SCAN_TIMEFRAMES,
+          lotSize,
+          maxRiskUsd,
+          broker: activeBroker,
+          onProgress: (done, total) => setProgress({ done, total }),
+        }),
+        loadKlines('BTCUSDT', '1h', 80, 'auto').catch(() => []),
+      ]);
+      const nextRegime = btcCandles.length >= 30 ? evaluateBtcRegimeFromCandles(btcCandles, '1h') : null;
+      if (nextRegime) setBtcRegime(nextRegime);
       setRawSetups(result.setups);
       setScanStats({ scanned: result.scannedTasks, failed: result.failedTasks });
       setLastScannedAt(Date.now());
       evaluateBreakoutAlertRules(result.setups, alertRulesRef.current);
+
+      // Auto-log high-conviction non-trap breakouts into Forward Signal Accuracy Ledger
+      for (const s of result.setups) {
+        if (
+          s.status === 'BREAKOUT' &&
+          s.trapRisk !== 'HIGH' &&
+          (s.decisionGate?.takePct ?? 0) >= 60
+        ) {
+          recordSignalLedgerEntry({
+            symbol: s.symbol,
+            tf: s.tf,
+            side: s.side,
+            source: 'BREAKOUT_SCANNER',
+            setupPattern: s.setupPattern,
+            action: s.decisionGate?.action ?? (s.side === 'LONG' ? 'execute_long' : 'execute_short'),
+            entryPrice: s.entryPrice,
+            stopLoss: s.stopLoss,
+            target1: s.target1,
+            takePct: s.decisionGate?.takePct ?? 60,
+            fakeoutScore: s.decisionGate?.fakeoutScore ?? 1,
+          });
+        }
+      }
     } finally {
       setLoading(false);
     }
@@ -518,13 +558,19 @@ export const LevelBreakoutScannerView: React.FC<LevelBreakoutScannerViewProps> =
       ) {
         return false;
       }
+      if (hideTraps && (s.setupPattern === 'LIQUIDITY_SWEEP' || s.trapRisk === 'HIGH')) {
+        return false;
+      }
+      if (highConvictionOnly && (s.decisionGate?.takePct ?? 0) < 55) {
+        return false;
+      }
       if (q) {
         const hay = `${s.symbol} ${s.label} ${s.name} ${s.category} ${s.tf} ${s.note}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [sizedSetups, universeFilter, tfFilter, statusFilter, sideFilter, volConfirmedOnly, volAlertsOnly, searchQuery]);
+  }, [sizedSetups, universeFilter, tfFilter, statusFilter, sideFilter, volConfirmedOnly, volAlertsOnly, hideTraps, highConvictionOnly, searchQuery]);
 
   const summary = useMemo(() => {
     const breakouts = filteredSetups.filter((s) => s.status === 'BREAKOUT');
@@ -929,8 +975,28 @@ export const LevelBreakoutScannerView: React.FC<LevelBreakoutScannerViewProps> =
                 </>
               )}
             </div>
-            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 mt-0.5">
-              Level Breakout &amp; Volume Confirmation Scanner
+            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 mt-0.5 flex flex-wrap items-center gap-2">
+              <span>Level Breakout &amp; Volume Confirmation Scanner</span>
+              {btcRegime && (
+                <span
+                  title={btcRegime.summary}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono text-[10.5px] font-semibold ${
+                    btcRegime.state === 'BULL_RISK_ON'
+                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : btcRegime.state === 'BEAR_RISK_OFF' || btcRegime.state === 'VOL_SHOCK'
+                        ? 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                        : 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {btcRegime.state === 'BULL_RISK_ON' ? (
+                    <ShieldCheck className="w-3 h-3" />
+                  ) : (
+                    <ShieldAlert className="w-3 h-3" />
+                  )}
+                  {btcRegime.label} ({btcRegime.change24hPct >= 0 ? '+' : ''}
+                  {btcRegime.change24hPct}%) · {btcRegime.sessionLabel}
+                </span>
+              )}
             </h1>
           </div>
 
@@ -1226,6 +1292,44 @@ export const LevelBreakoutScannerView: React.FC<LevelBreakoutScannerViewProps> =
               />
               <Zap className="w-3.5 h-3.5 text-rose-500" />
               <span>Vol Alerts ({summary.volAlertTotal})</span>
+            </label>
+
+            {/* Hide Liquidity Sweep Traps */}
+            <label
+              className={`inline-flex items-center gap-1.5 text-xs cursor-pointer px-2.5 py-1 rounded-lg border transition-colors ${
+                hideTraps
+                  ? 'border-amber-500 bg-amber-50/80 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 font-semibold'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+              }`}
+              title="Hide setups flagged as Liquidity Sweep traps or high wick rejection risk"
+            >
+              <input
+                type="checkbox"
+                checked={hideTraps}
+                onChange={(e) => setHideTraps(e.target.checked)}
+                className="rounded border-slate-300 dark:border-slate-700 text-amber-600"
+              />
+              <ShieldAlert className="w-3.5 h-3.5 text-amber-500" />
+              <span>Hide Traps</span>
+            </label>
+
+            {/* Decision Gate High Conviction Filter */}
+            <label
+              className={`inline-flex items-center gap-1.5 text-xs cursor-pointer px-2.5 py-1 rounded-lg border transition-colors ${
+                highConvictionOnly
+                  ? 'border-indigo-500 bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-semibold'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+              }`}
+              title="Show only setups with Decision Gate Take Probability ≥ 55%"
+            >
+              <input
+                type="checkbox"
+                checked={highConvictionOnly}
+                onChange={(e) => setHighConvictionOnly(e.target.checked)}
+                className="rounded border-slate-300 dark:border-slate-700 text-indigo-600"
+              />
+              <ShieldCheck className="w-3.5 h-3.5 text-indigo-500" />
+              <span>Take ≥ 55%</span>
             </label>
           </div>
 
@@ -1583,6 +1687,58 @@ export const LevelBreakoutScannerView: React.FC<LevelBreakoutScannerViewProps> =
                           <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-700 dark:text-slate-300">
                             Lvl {fmtSetupPrice(s.levelPrice)} ({s.distancePct >= 0 ? '+' : ''}
                             {s.distancePct}%) · {s.levelTouches}T
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1 font-mono text-[9.5px] font-semibold">
+                            {s.setupPattern === 'BREAK_RETEST' && (
+                              <span
+                                title={s.patternNote}
+                                className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25"
+                              >
+                                RETEST OK
+                              </span>
+                            )}
+                            {s.setupPattern === 'LIQUIDITY_SWEEP' && (
+                              <span
+                                title={s.patternNote}
+                                className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30"
+                              >
+                                SWEEP TRAP
+                              </span>
+                            )}
+                            {s.decisionGate && (
+                              <span
+                                title={`Quality ${s.decisionGate.setupQuality}/4 · Fakeout ${s.decisionGate.fakeoutScore}/3 · ${s.decisionGate.action}`}
+                                className={`px-1.5 py-0.5 rounded border ${
+                                  s.decisionGate.takePct >= 60
+                                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                                    : s.decisionGate.takePct >= 45
+                                      ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25'
+                                      : 'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-400/25'
+                                }`}
+                              >
+                                Gate {s.decisionGate.takePct}% · Fk {s.decisionGate.fakeoutScore}
+                              </span>
+                            )}
+                            {(() => {
+                              const guard = evaluateRegimeGuard({
+                                symbol: s.symbol,
+                                side: s.side,
+                                regime: btcRegime,
+                              });
+                              if (guard.status === 'ALLOW') return null;
+                              return (
+                                <span
+                                  title={guard.reason}
+                                  className={`px-1.5 py-0.5 rounded border ${
+                                    guard.status === 'BLOCK'
+                                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                                      : 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25'
+                                  }`}
+                                >
+                                  {guard.badge}
+                                </span>
+                              );
+                            })()}
                           </div>
                         </td>
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -40,9 +40,17 @@ import {
   playPriceAlertChime,
 } from '../utils/simAnalytics';
 import { computeSimTradeMtm } from '../utils/quickTrade';
-import { SimDcaPlannerPanel } from './SimDcaPlannerPanel';
-import { SimAnalyticsJournalPanel } from './SimAnalyticsJournalPanel';
-import { SimAlertsPanel } from './SimAlertsPanel';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+
+const SimDcaPlannerPanel = lazyWithRetry(() =>
+  import('./SimDcaPlannerPanel').then((m) => ({ default: m.SimDcaPlannerPanel }))
+);
+const SimAnalyticsJournalPanel = lazyWithRetry(() =>
+  import('./SimAnalyticsJournalPanel').then((m) => ({ default: m.SimAnalyticsJournalPanel }))
+);
+const SimAlertsPanel = lazyWithRetry(() =>
+  import('./SimAlertsPanel').then((m) => ({ default: m.SimAlertsPanel }))
+);
 import {
   findImminentHighEvents,
   formatMacroCountdown,
@@ -3959,76 +3967,78 @@ export const VirtualTradeSimulatorView: React.FC<VirtualTradeSimulatorViewProps>
             </>
           )}
 
-          {deskTab === 'dca' && (
-            <SimDcaPlannerPanel
-              openEnriched={openEnriched.map((o) => ({ trade: o.trade, mark: o.mark }))}
-              holdingsEnriched={holdingsEnriched.map((h) => ({
-                holding: h.holding,
-                mark: h.mark,
-                costUsd: h.costUsd,
-              }))}
-              defaultSym={sym.trim().toUpperCase() || 'BTCUSDT'}
-              defaultSrc={src}
-              defaultLivePrice={ticketLiveQuote?.price ?? Number(entryPrice) ?? 0}
-              defaultCur={ticketCur}
-              usdInr={usdInr}
-              simCashUsd={simCashUsd}
-              feeRatePct={feePctNum}
-              quotes={quotes}
-              onExecuteScaleIn={async (trade, addQty, fillPrice, addMarginUsd, addFeeUsd) => {
-                await scaleInSimTrade(trade.id, addQty, fillPrice, addMarginUsd, addFeeUsd);
-              }}
-              onPlaceLimitTranche={async (params) => {
-                const div = params.currency === 'INR' ? usdInr : 1;
-                const notionalUsd = (params.triggerPrice * params.qty) / div;
-                const marginReservedUsd = notionalUsd / params.leverage;
-                await placeSimOrder({
-                  symbol: params.symbol,
-                  source: params.source,
-                  side: params.side,
-                  orderType: 'LIMIT',
-                  triggerPrice: params.triggerPrice,
-                  qty: params.qty,
-                  leverage: params.leverage,
-                  marginMode: params.marginMode,
-                  marginReservedUsd: Number(marginReservedUsd.toFixed(2)),
-                  feeRatePct: feePctNum,
-                  fundingRatePer8h: fundingPctNum,
-                  currency: params.currency,
-                  notes: 'DCA Tranche',
-                });
-              }}
-              onToast={onToast}
-            />
-          )}
+          <Suspense fallback={<div className="td-card p-5 text-xs text-slate-500 dark:text-slate-400">Loading desk panel…</div>}>
+            {deskTab === 'dca' && (
+              <SimDcaPlannerPanel
+                openEnriched={openEnriched.map((o) => ({ trade: o.trade, mark: o.mark }))}
+                holdingsEnriched={holdingsEnriched.map((h) => ({
+                  holding: h.holding,
+                  mark: h.mark,
+                  costUsd: h.costUsd,
+                }))}
+                defaultSym={sym.trim().toUpperCase() || 'BTCUSDT'}
+                defaultSrc={src}
+                defaultLivePrice={ticketLiveQuote?.price ?? Number(entryPrice) ?? 0}
+                defaultCur={ticketCur}
+                usdInr={usdInr}
+                simCashUsd={simCashUsd}
+                feeRatePct={feePctNum}
+                quotes={quotes}
+                onExecuteScaleIn={async (trade, addQty, fillPrice, addMarginUsd, addFeeUsd) => {
+                  await scaleInSimTrade(trade.id, addQty, fillPrice, addMarginUsd, addFeeUsd);
+                }}
+                onPlaceLimitTranche={async (params) => {
+                  const div = params.currency === 'INR' ? usdInr : 1;
+                  const notionalUsd = (params.triggerPrice * params.qty) / div;
+                  const marginReservedUsd = notionalUsd / params.leverage;
+                  await placeSimOrder({
+                    symbol: params.symbol,
+                    source: params.source,
+                    side: params.side,
+                    orderType: 'LIMIT',
+                    triggerPrice: params.triggerPrice,
+                    qty: params.qty,
+                    leverage: params.leverage,
+                    marginMode: params.marginMode,
+                    marginReservedUsd: Number(marginReservedUsd.toFixed(2)),
+                    feeRatePct: feePctNum,
+                    fundingRatePer8h: fundingPctNum,
+                    currency: params.currency,
+                    notes: 'DCA Tranche',
+                  });
+                }}
+                onToast={onToast}
+              />
+            )}
 
-          {deskTab === 'journal' && (
-            <SimAnalyticsJournalPanel
-              closedTrades={closedTrades}
-              startingCapitalUsd={simStartingCapitalUsd}
-              currentEquityUsd={metrics.equityUsd}
-              dailyPnl={dailyPnl}
-              onUpdateTradeNote={async (id, note) => {
-                await updateSimTradeTargets(id, { notes: note });
-              }}
-              onToast={onToast}
-            />
-          )}
+            {deskTab === 'journal' && (
+              <SimAnalyticsJournalPanel
+                closedTrades={closedTrades}
+                startingCapitalUsd={simStartingCapitalUsd}
+                currentEquityUsd={metrics.equityUsd}
+                dailyPnl={dailyPnl}
+                onUpdateTradeNote={async (id, note) => {
+                  await updateSimTradeTargets(id, { notes: note });
+                }}
+                onToast={onToast}
+              />
+            )}
 
-          {deskTab === 'alerts' && (
-            <SimAlertsPanel
-              alerts={simAlerts}
-              defaultSymbol={sym.trim().toUpperCase() || 'BTCUSDT'}
-              defaultSource={src}
-              livePrice={ticketLiveQuote?.price ?? null}
-              onAddAlert={async (input) => {
-                await addSimAlert(input);
-              }}
-              onToggleAlert={toggleSimAlert}
-              onDeleteAlert={deleteSimAlert}
-              onToast={onToast}
-            />
-          )}
+            {deskTab === 'alerts' && (
+              <SimAlertsPanel
+                alerts={simAlerts}
+                defaultSymbol={sym.trim().toUpperCase() || 'BTCUSDT'}
+                defaultSource={src}
+                livePrice={ticketLiveQuote?.price ?? null}
+                onAddAlert={async (input) => {
+                  await addSimAlert(input);
+                }}
+                onToggleAlert={toggleSimAlert}
+                onDeleteAlert={deleteSimAlert}
+                onToast={onToast}
+              />
+            )}
+          </Suspense>
         </div>
       </div>
     </div>

@@ -42,6 +42,14 @@ const CONDITION_META: Record<
   SUPERTREND_BULL: { label: 'Supertrend Flip Bullish', dir: 'ABOVE' },
   SUPERTREND_BEAR: { label: 'Supertrend Flip Bearish', dir: 'BELOW' },
   VOL_SPIKE: { label: 'Volume Spike Multiple', defaultThreshold: 2.5, thresholdLabel: 'Vol ×', dir: 'ABOVE' },
+  BREAKOUT_CONFIRMED_LONG: { label: 'Confirmed Breakout LONG (Close + RVOL)', defaultThreshold: 1.25, thresholdLabel: 'Min RVOL', dir: 'ABOVE' },
+  BREAKOUT_CONFIRMED_SHORT: { label: 'Confirmed Breakdown SHORT (Close + RVOL)', defaultThreshold: 1.25, thresholdLabel: 'Min RVOL', dir: 'BELOW' },
+  RETEST_BOUNCE_LONG: { label: 'Break & Retest Bounce LONG', dir: 'ABOVE' },
+  RETEST_BOUNCE_SHORT: { label: 'Break & Retest Reject SHORT', dir: 'BELOW' },
+  LIQUIDITY_SWEEP_LONG: { label: 'Liquidity Sweep Trap (Bull Reclaim)', dir: 'ABOVE' },
+  LIQUIDITY_SWEEP_SHORT: { label: 'Liquidity Sweep Trap (Bear Reject)', dir: 'BELOW' },
+  DECISION_LONG: { label: 'Decision Gate LONG (Take % ≥)', defaultThreshold: 60, thresholdLabel: 'Take % ≥', dir: 'ABOVE' },
+  DECISION_SHORT: { label: 'Decision Gate SHORT (Take % ≥)', defaultThreshold: 60, thresholdLabel: 'Take % ≥', dir: 'BELOW' },
 };
 
 export function formatAlertSummary(al: SimPriceAlert): string {
@@ -56,6 +64,14 @@ export function formatAlertSummary(al: SimPriceAlert): string {
   if (kind === 'EMA_DEATH') return `EMA 20<50 Cross · ${tf}`;
   if (kind === 'SUPERTREND_BULL') return `Supertrend Bull · ${tf}`;
   if (kind === 'SUPERTREND_BEAR') return `Supertrend Bear · ${tf}`;
+  if (kind === 'BREAKOUT_CONFIRMED_LONG') return `Breakout LONG · RVOL≥${al.threshold ?? 1.25}x · ${tf}`;
+  if (kind === 'BREAKOUT_CONFIRMED_SHORT') return `Breakdown SHORT · RVOL≥${al.threshold ?? 1.25}x · ${tf}`;
+  if (kind === 'RETEST_BOUNCE_LONG') return `Retest Bounce LONG · ${tf}`;
+  if (kind === 'RETEST_BOUNCE_SHORT') return `Retest Reject SHORT · ${tf}`;
+  if (kind === 'LIQUIDITY_SWEEP_LONG') return `Sweep Reclaim LONG · ${tf}`;
+  if (kind === 'LIQUIDITY_SWEEP_SHORT') return `Sweep Reject SHORT · ${tf}`;
+  if (kind === 'DECISION_LONG') return `Decision LONG ≥${al.threshold ?? 60}% · ${tf}`;
+  if (kind === 'DECISION_SHORT') return `Decision SHORT ≥${al.threshold ?? 60}% · ${tf}`;
   return `Vol ≥ ${al.threshold ?? 2.5}× 20-avg · ${tf}`;
 }
 

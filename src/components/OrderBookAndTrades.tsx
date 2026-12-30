@@ -432,7 +432,7 @@ export const OrderBookPanel: React.FC<OrderBookPanelProps> = ({
     setStatus(`Connecting to Binance ${market === 'fut' ? 'USD-M futures' : 'spot'} depth stream…`);
     openSocket();
     refreshInterval = setInterval(() => {
-      if (token > 0) resnapshot('5-minute refresh');
+      if (token > 0 && !document.hidden) resnapshot('5-minute refresh');
     }, 300000);
 
     return () => {

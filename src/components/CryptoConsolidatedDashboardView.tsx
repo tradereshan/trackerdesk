@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -54,12 +54,26 @@ import {
   fmtUsdCompact as fmtUsd,
 } from '../utils/cryptoUiFormat';
 import { getCachedAiCryptoResearch } from '../services/aiMarketResearch';
-import { AiCryptoScannerView } from './AiCryptoScannerView';
-import { BreakoutDeskView } from './BreakoutDeskView';
-import { IndividualCoinAnalysisView } from './IndividualCoinAnalysisView';
-import { LevelBreakoutScannerView } from './LevelBreakoutScannerView';
-import { VolatilitySqueezeRadarView } from './VolatilitySqueezeRadarView';
-import { CryptoOpportunityFinderView } from './CryptoOpportunityFinderView';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+
+const AiCryptoScannerView = lazyWithRetry(() =>
+  import('./AiCryptoScannerView').then((m) => ({ default: m.AiCryptoScannerView }))
+);
+const BreakoutDeskView = lazyWithRetry(() =>
+  import('./BreakoutDeskView').then((m) => ({ default: m.BreakoutDeskView }))
+);
+const IndividualCoinAnalysisView = lazyWithRetry(() =>
+  import('./IndividualCoinAnalysisView').then((m) => ({ default: m.IndividualCoinAnalysisView }))
+);
+const LevelBreakoutScannerView = lazyWithRetry(() =>
+  import('./LevelBreakoutScannerView').then((m) => ({ default: m.LevelBreakoutScannerView }))
+);
+const VolatilitySqueezeRadarView = lazyWithRetry(() =>
+  import('./VolatilitySqueezeRadarView').then((m) => ({ default: m.VolatilitySqueezeRadarView }))
+);
+const CryptoOpportunityFinderView = lazyWithRetry(() =>
+  import('./CryptoOpportunityFinderView').then((m) => ({ default: m.CryptoOpportunityFinderView }))
+);
 
 export type ConsolidatedHubTab =
   | 'consolidated'
@@ -278,10 +292,11 @@ export const CryptoConsolidatedDashboardView: React.FC<CryptoConsolidatedDashboa
     };
   }, [hubTab, focusedSym, universeCoins]);
 
-  // Auto-refresh every 60s when on consolidated desk
+  // Auto-refresh every 60s when on consolidated desk and tab is visible
   useEffect(() => {
     if (!autoRefresh || hubTab !== 'consolidated') return;
     const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void refreshConsolidated(true);
     }, 60_000);
     return () => window.clearInterval(id);
@@ -488,34 +503,38 @@ export const CryptoConsolidatedDashboardView: React.FC<CryptoConsolidatedDashboa
 
       {/* Multi-Timeframe Opportunity Finder Mode */}
       {hubTab === 'opportunity' && (
-        <CryptoOpportunityFinderView
-          theme={theme}
-          activeSym={focusedSym}
-          onSelectSymbol={onSelectSymbol}
-          onSimulateSymbol={onSimulateSymbol}
-          onOpenIndividualPage={(s) => {
-            setFocusedSym(s);
-            onOpenIndividualPage?.(s);
-            setHubTab('individual');
-          }}
-          onToast={onToast}
-        />
+        <Suspense fallback={<div className="max-w-[1440px] mx-auto td-card p-6 text-xs text-slate-500">Loading Opportunity Finder…</div>}>
+          <CryptoOpportunityFinderView
+            theme={theme}
+            activeSym={focusedSym}
+            onSelectSymbol={onSelectSymbol}
+            onSimulateSymbol={onSimulateSymbol}
+            onOpenIndividualPage={(s) => {
+              setFocusedSym(s);
+              onOpenIndividualPage?.(s);
+              setHubTab('individual');
+            }}
+            onToast={onToast}
+          />
+        </Suspense>
       )}
 
       {/* Individual Coin Analysis Mode */}
       {hubTab === 'individual' && (
-        <IndividualCoinAnalysisView
-          symbol={focusedSym}
-          theme={theme}
-          onChangeSymbol={(s) => {
-            setFocusedSym(s);
-            onOpenIndividualPage?.(s);
-          }}
-          onSelectSymbolForChart={onSelectSymbol}
-          onSimulateSymbol={onSimulateSymbol}
-          onBackToDashboard={() => setHubTab('consolidated')}
-          onToast={onToast}
-        />
+        <Suspense fallback={<div className="max-w-[1440px] mx-auto td-card p-6 text-xs text-slate-500">Loading Coin Analysis…</div>}>
+          <IndividualCoinAnalysisView
+            symbol={focusedSym}
+            theme={theme}
+            onChangeSymbol={(s) => {
+              setFocusedSym(s);
+              onOpenIndividualPage?.(s);
+            }}
+            onSelectSymbolForChart={onSelectSymbol}
+            onSimulateSymbol={onSimulateSymbol}
+            onBackToDashboard={() => setHubTab('consolidated')}
+            onToast={onToast}
+          />
+        </Suspense>
       )}
 
       {/* Unified Scanners & Squeezes Workspace */}
@@ -557,38 +576,40 @@ export const CryptoConsolidatedDashboardView: React.FC<CryptoConsolidatedDashboa
             </div>
           </div>
 
-          {scannerSubMode === 'desk' && (
-            <BreakoutDeskView
-              theme={theme}
-              onSelectSymbol={onSelectSymbol}
-              onSimulateSymbol={onSimulateSymbol}
-              onToast={onToast}
-            />
-          )}
+          <Suspense fallback={<div className="max-w-[1440px] mx-auto td-card p-6 text-xs text-slate-500">Loading scanner engine…</div>}>
+            {scannerSubMode === 'desk' && (
+              <BreakoutDeskView
+                theme={theme}
+                onSelectSymbol={onSelectSymbol}
+                onSimulateSymbol={onSimulateSymbol}
+                onToast={onToast}
+              />
+            )}
 
-          {scannerSubMode === 'level' && (
-            <LevelBreakoutScannerView
-              theme={theme}
-              onSelectSymbol={onSelectSymbol}
-              onSimulateSymbol={onSimulateSymbol}
-              onToast={onToast}
-            />
-          )}
+            {scannerSubMode === 'level' && (
+              <LevelBreakoutScannerView
+                theme={theme}
+                onSelectSymbol={onSelectSymbol}
+                onSimulateSymbol={onSimulateSymbol}
+                onToast={onToast}
+              />
+            )}
 
-          {scannerSubMode === 'squeeze' && (
-            <VolatilitySqueezeRadarView
-              onSelectSymbol={onSelectSymbol}
-              onSimulateSymbol={onSimulateSymbol}
-            />
-          )}
+            {scannerSubMode === 'squeeze' && (
+              <VolatilitySqueezeRadarView
+                onSelectSymbol={onSelectSymbol}
+                onSimulateSymbol={onSimulateSymbol}
+              />
+            )}
 
-          {scannerSubMode === 'ai' && (
-            <AiCryptoScannerView
-              onSelectSymbol={(s, src, explicitTf) => onSelectSymbol(s, src, explicitTf, 'spot')}
-              onSimulateSymbol={onSimulateSymbol}
-              onToast={onToast}
-            />
-          )}
+            {scannerSubMode === 'ai' && (
+              <AiCryptoScannerView
+                onSelectSymbol={(s, src, explicitTf) => onSelectSymbol(s, src, explicitTf, 'spot')}
+                onSimulateSymbol={onSimulateSymbol}
+                onToast={onToast}
+              />
+            )}
+          </Suspense>
         </div>
       )}
 

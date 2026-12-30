@@ -1,4 +1,4 @@
-import { ComponentType, LazyExoticComponent, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, ChevronDown, ChevronUp, Info, X } from 'lucide-react';
 import {
   Candle,
@@ -70,11 +70,7 @@ import {
   TopMarketTicker,
 } from './components/LiveTicker';
 import { GlobalSimAlertWatcher } from './components/GlobalSimAlertWatcher';
-import { CommandPaletteModal } from './components/CommandPaletteModal';
-import { NotificationCenterPopover } from './components/NotificationCenterPopover';
-import { WorkspacePresetsModal } from './components/WorkspacePresetsModal';
 import { Header } from './components/Header';
-import { NavigationDrawer } from './components/NavigationDrawer';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
 import {
   ChartControlGroupId,
@@ -96,27 +92,23 @@ import type { WhalePrintPoint } from './components/LiveOrderFlowCharts';
 import type { BacktestStrategyId, LastBacktestSnapshot } from './utils/backtestEngine';
 import type { ToolTab } from './components/TradingToolsView';
 
-import { PriceForecastPanel } from './components/PriceForecastPanel';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 
-function lazyWithRetry<T extends ComponentType<any>>(
-  factory: () => Promise<{ default: T }>,
-  retries = 3
-): LazyExoticComponent<T> {
-  return lazy(async () => {
-    let lastErr: unknown;
-    for (let attempt = 0; attempt <= retries; attempt++) {
-      try {
-        return await factory();
-      } catch (err) {
-        lastErr = err;
-        if (attempt < retries) {
-          await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
-        }
-      }
-    }
-    throw lastErr;
-  });
-}
+const PriceForecastPanel = lazyWithRetry(() =>
+  import('./components/PriceForecastPanel').then((m) => ({ default: m.PriceForecastPanel }))
+);
+const CommandPaletteModal = lazyWithRetry(() =>
+  import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal }))
+);
+const NotificationCenterPopover = lazyWithRetry(() =>
+  import('./components/NotificationCenterPopover').then((m) => ({ default: m.NotificationCenterPopover }))
+);
+const WorkspacePresetsModal = lazyWithRetry(() =>
+  import('./components/WorkspacePresetsModal').then((m) => ({ default: m.WorkspacePresetsModal }))
+);
+const NavigationDrawer = lazyWithRetry(() =>
+  import('./components/NavigationDrawer').then((m) => ({ default: m.NavigationDrawer }))
+);
 
 const MultiChartGrid = lazyWithRetry(() =>
   import('./components/MultiChartGrid').then((m) => ({ default: m.MultiChartGrid }))
@@ -1872,115 +1864,131 @@ function AppInner({
       <TopMarketTicker onSelectSymbol={handleLiveTickerSelect} />
 
       {/* Left Navigation Drawer */}
-      <NavigationDrawer
-        open={drawerOpen}
-        nav={nav}
-        page={page}
-        onClose={handleCloseNav}
-        onSelect={handleSelectNav}
-      />
+      {drawerOpen && (
+        <Suspense fallback={null}>
+          <NavigationDrawer
+            open={drawerOpen}
+            nav={nav}
+            page={page}
+            onClose={handleCloseNav}
+            onSelect={handleSelectNav}
+          />
+        </Suspense>
+      )}
 
       {/* Global Command Palette (Ctrl/Cmd + K) */}
-      <CommandPaletteModal
-        open={cmdOpen}
-        sym={sym}
-        src={src}
-        currentPrice={candles.length ? candles[candles.length - 1].c : null}
-        theme={theme}
-        soundMuted={soundMuted}
-        cleanChart={settings.cleanChart}
-        dynamicBinanceSyms={dynamicBinanceSyms}
-        cachedNseSymbols={cachedNseSymbols}
-        presets={allPresets}
-        onClose={() => setCmdOpen(false)}
-        onSelectSymbol={(s, nextSrc) => handleSelectSymbol(s, nextSrc)}
-        onSelectNav={(nextNav, nextView) => handleSelectNav(nextNav, nextView)}
-        onOpenBacktest={(strategyId) => {
-          setRequestedBacktestStrategy(strategyId || null);
-          handleSelectNav('tools', 'backtest');
-        }}
-        onOpenToolsTab={(toolTab) => {
-          setRequestedToolTab(toolTab);
-          handleSelectNav('tools', 'toolsCalc');
-        }}
-        onApplyPreset={handleApplyPreset}
-        onOpenPresetsModal={() => setPresetsOpen(true)}
-        onOpenNotifications={() => setNotifOpen(true)}
-        onSimulateCurrent={() => {
-          setSimInitialTarget({
-            sym,
-            src,
-            entryPrice: candles.length ? candles[candles.length - 1].c : undefined,
-          });
-          handleSelectNav('tools', 'simulator');
-        }}
-        onQuickPriceAlert={async () => {
-          const lastP = candles.length ? candles[candles.length - 1].c : null;
-          if (lastP && lastP > 0) {
-            const target = Number((lastP * 1.01).toFixed(lastP >= 100 ? 2 : 4));
-            await addSimAlert({
-              symbol: sym.toUpperCase(),
-              source: src,
-              targetPrice: target,
-              direction: 'ABOVE',
-              label: 'Cmd+K +1%',
-              sound: true,
-            });
-            pushToast(`Armed price alert on ${sym} ≥ ${target}`);
-          } else {
-            handleSelectNav('tools', 'simulator');
-          }
-        }}
-        onToggleTheme={handleToggleTheme}
-        onToggleSoundMute={toggleGlobalMute}
-        onToggleCleanChart={() => setSettings((s) => ({ ...s, cleanChart: !s.cleanChart }))}
-        onResetChartView={() =>
-          settings.layoutMode !== '1x1'
-            ? multiChartRef.current?.resetView()
-            : chartRef.current?.resetView()
-        }
-        onExportChartPng={() =>
-          settings.layoutMode !== '1x1'
-            ? pushToast('Switch to 1×1 layout to export a PNG snapshot.')
-            : chartRef.current?.exportPng()
-        }
-      />
+      {cmdOpen && (
+        <Suspense fallback={null}>
+          <CommandPaletteModal
+            open={cmdOpen}
+            sym={sym}
+            src={src}
+            currentPrice={candles.length ? candles[candles.length - 1].c : null}
+            theme={theme}
+            soundMuted={soundMuted}
+            cleanChart={settings.cleanChart}
+            dynamicBinanceSyms={dynamicBinanceSyms}
+            cachedNseSymbols={cachedNseSymbols}
+            presets={allPresets}
+            onClose={() => setCmdOpen(false)}
+            onSelectSymbol={(s, nextSrc) => handleSelectSymbol(s, nextSrc)}
+            onSelectNav={(nextNav, nextView) => handleSelectNav(nextNav, nextView)}
+            onOpenBacktest={(strategyId) => {
+              setRequestedBacktestStrategy(strategyId || null);
+              handleSelectNav('tools', 'backtest');
+            }}
+            onOpenToolsTab={(toolTab) => {
+              setRequestedToolTab(toolTab);
+              handleSelectNav('tools', 'toolsCalc');
+            }}
+            onApplyPreset={handleApplyPreset}
+            onOpenPresetsModal={() => setPresetsOpen(true)}
+            onOpenNotifications={() => setNotifOpen(true)}
+            onSimulateCurrent={() => {
+              setSimInitialTarget({
+                sym,
+                src,
+                entryPrice: candles.length ? candles[candles.length - 1].c : undefined,
+              });
+              handleSelectNav('tools', 'simulator');
+            }}
+            onQuickPriceAlert={async () => {
+              const lastP = candles.length ? candles[candles.length - 1].c : null;
+              if (lastP && lastP > 0) {
+                const target = Number((lastP * 1.01).toFixed(lastP >= 100 ? 2 : 4));
+                await addSimAlert({
+                  symbol: sym.toUpperCase(),
+                  source: src,
+                  targetPrice: target,
+                  direction: 'ABOVE',
+                  label: 'Cmd+K +1%',
+                  sound: true,
+                });
+                pushToast(`Armed price alert on ${sym} ≥ ${target}`);
+              } else {
+                handleSelectNav('tools', 'simulator');
+              }
+            }}
+            onToggleTheme={handleToggleTheme}
+            onToggleSoundMute={toggleGlobalMute}
+            onToggleCleanChart={() => setSettings((s) => ({ ...s, cleanChart: !s.cleanChart }))}
+            onResetChartView={() =>
+              settings.layoutMode !== '1x1'
+                ? multiChartRef.current?.resetView()
+                : chartRef.current?.resetView()
+            }
+            onExportChartPng={() =>
+              settings.layoutMode !== '1x1'
+                ? pushToast('Switch to 1×1 layout to export a PNG snapshot.')
+                : chartRef.current?.exportPng()
+            }
+          />
+        </Suspense>
+      )}
 
       {/* Unified Alert & Notification Center */}
-      <NotificationCenterPopover
-        open={notifOpen}
-        notifications={recentNotifications}
-        macroSignals={macroResult.signals}
-        armedAlerts={simAlerts}
-        soundMuted={soundMuted}
-        onClose={() => setNotifOpen(false)}
-        onToggleSoundMute={toggleGlobalMute}
-        onMarkAllRead={markAllRead}
-        onClearHistory={clearNotifications}
-        onToggleArmedAlert={toggleSimAlert}
-        onDeleteArmedAlert={deleteSimAlert}
-        onSelectSymbol={(s, nextSrc) => handleSelectSymbol(s, nextSrc)}
-        onOpenMacroRadar={() => {
-          setNav('tv');
-          setPage('tvMarket');
-          setAlertsOpen(true);
-        }}
-        onOpenSimAlerts={() => {
-          setSimInitialTarget({ sym, src });
-          handleSelectNav('tools', 'simulator');
-        }}
-      />
+      {notifOpen && (
+        <Suspense fallback={null}>
+          <NotificationCenterPopover
+            open={notifOpen}
+            notifications={recentNotifications}
+            macroSignals={macroResult.signals}
+            armedAlerts={simAlerts}
+            soundMuted={soundMuted}
+            onClose={() => setNotifOpen(false)}
+            onToggleSoundMute={toggleGlobalMute}
+            onMarkAllRead={markAllRead}
+            onClearHistory={clearNotifications}
+            onToggleArmedAlert={toggleSimAlert}
+            onDeleteArmedAlert={deleteSimAlert}
+            onSelectSymbol={(s, nextSrc) => handleSelectSymbol(s, nextSrc)}
+            onOpenMacroRadar={() => {
+              setNav('tv');
+              setPage('tvMarket');
+              setAlertsOpen(true);
+            }}
+            onOpenSimAlerts={() => {
+              setSimInitialTarget({ sym, src });
+              handleSelectNav('tools', 'simulator');
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Workspace Presets Switcher & Snapshot Saver */}
-      <WorkspacePresetsModal
-        open={presetsOpen}
-        presets={allPresets}
-        currentSummary={`${VIEW_LABELS[page] || page} · ${sym} · ${tf} · ${settings.layoutMode}`}
-        onClose={() => setPresetsOpen(false)}
-        onSaveCurrent={handleSavePreset}
-        onApplyPreset={handleApplyPreset}
-        onDeletePreset={handleDeletePreset}
-      />
+      {presetsOpen && (
+        <Suspense fallback={null}>
+          <WorkspacePresetsModal
+            open={presetsOpen}
+            presets={allPresets}
+            currentSummary={`${VIEW_LABELS[page] || page} · ${sym} · ${tf} · ${settings.layoutMode}`}
+            onClose={() => setPresetsOpen(false)}
+            onSaveCurrent={handleSavePreset}
+            onApplyPreset={handleApplyPreset}
+            onDeletePreset={handleDeletePreset}
+          />
+        </Suspense>
+      )}
 
 
 
@@ -2330,27 +2338,29 @@ function AppInner({
             )}
 
             {/* Quantitative Price Forecast directly below chart */}
-            <PriceForecastPanel
-              sym={sym}
-              src={src}
-              tf={tf}
-              candles={analysisCandles}
-              res={res}
-              ev={ev}
-              ind={ind}
-              priceInd={priceInd}
-              smc={smc}
-              extraStats={extraStats}
-              majorLevels={majorLevels}
-              expanded={forecastExpanded}
-              onExpandedChange={setForecastExpanded}
-              onSimulateSymbol={(prefill) => {
-                setSimInitialTarget(prefill);
-                handleSelectNav('tools', 'simulator');
-              }}
-              onOpenBacktest={() => handleSelectNav('tools', 'backtest')}
-              onToast={pushToast}
-            />
+            <Suspense fallback={<div className="td-card p-3 text-xs text-slate-500">Loading forecast engine…</div>}>
+              <PriceForecastPanel
+                sym={sym}
+                src={src}
+                tf={tf}
+                candles={analysisCandles}
+                res={res}
+                ev={ev}
+                ind={ind}
+                priceInd={priceInd}
+                smc={smc}
+                extraStats={extraStats}
+                majorLevels={majorLevels}
+                expanded={forecastExpanded}
+                onExpandedChange={setForecastExpanded}
+                onSimulateSymbol={(prefill) => {
+                  setSimInitialTarget(prefill);
+                  handleSelectNav('tools', 'simulator');
+                }}
+                onOpenBacktest={() => handleSelectNav('tools', 'backtest')}
+                onToast={pushToast}
+              />
+            </Suspense>
 
             {!settings.cleanChart && page === 'chart' && src === 'bn' && (
               <CryptoFuturesPulseCard

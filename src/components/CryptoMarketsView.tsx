@@ -1,12 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, BookOpen, Layers, LayoutGrid, LineChart, Radio, Waves, Zap } from 'lucide-react';
+import { Activity, Layers, LayoutGrid, LineChart, Radio, Waves, Zap } from 'lucide-react';
 import { Candle, OrderBookGrouped, PageSheetTable, SymbolSource } from '../types';
 import { usePublishPageSheet } from '../hooks/usePublishPageSheet';
 import { fp, readStorageString, writeStorageString } from '../utils/format';
 import { OrderBookPanel, TradesAndWhalesPanel } from './OrderBookAndTrades';
 import { LiveOrderFlowCharts } from './LiveOrderFlowCharts';
 import { CryptoFuturesPulseCard } from './CryptoFuturesPulseCard';
-import { CoinInfoTab } from './CoinInfoTab';
 
 interface CryptoMarketsViewProps {
   sym: string;
@@ -20,7 +19,7 @@ interface CryptoMarketsViewProps {
   onOpenChart: (sym?: string, src?: SymbolSource) => void;
 }
 
-type MarketsFocus = 'overview' | 'book' | 'trades' | 'whales' | 'info';
+type MarketsFocus = 'overview' | 'book' | 'trades' | 'whales';
 const MARKETS_FOCUS_KEY = 'trackerdesk-markets-focus-v2';
 const QUICK_PAIRS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'BNBUSDT', 'DOGEUSDT', 'SUIUSDT', 'AVAXUSDT', 'ZECUSDT'];
 
@@ -38,7 +37,7 @@ export const CryptoMarketsView: React.FC<CryptoMarketsViewProps> = ({
   const [focus, setFocus] = useState<MarketsFocus>(() => {
     const saved = readStorageString(MARKETS_FOCUS_KEY, 'overview');
     if (saved === 'all') return 'overview';
-    if (saved === 'book' || saved === 'trades' || saved === 'whales' || saved === 'overview' || saved === 'info') {
+    if (saved === 'book' || saved === 'trades' || saved === 'whales' || saved === 'overview') {
       return saved;
     }
     return 'overview';
@@ -158,7 +157,6 @@ export const CryptoMarketsView: React.FC<CryptoMarketsViewProps> = ({
                   { id: 'book', label: 'Order Book & Depth', shortLabel: 'Book', icon: Layers },
                   { id: 'trades', label: 'Recent Trades & Flow', shortLabel: 'Trades', icon: Activity },
                   { id: 'whales', label: 'Whale Radar & Intelligence', shortLabel: 'Whales', icon: Waves },
-                  { id: 'info', label: 'Coin Info & Targets', shortLabel: 'Info', icon: BookOpen },
                 ] as const
               ).map((item) => {
                 const Icon = item.icon;
@@ -366,7 +364,6 @@ export const CryptoMarketsView: React.FC<CryptoMarketsViewProps> = ({
             showWhaleRolling={true}
           />
 
-          {/* Dedicated 5-Exchange Whale Intelligence Table */}
           <TradesAndWhalesPanel
             sym={sym}
             src={src}
@@ -377,19 +374,6 @@ export const CryptoMarketsView: React.FC<CryptoMarketsViewProps> = ({
             onSelectPrice={(p) => onOpenChart()}
           />
         </div>
-      )}
-
-      {/* ==================== SUB-VIEW 5: COIN INFO & TARGETS ==================== */}
-      {focus === 'info' && (
-        <CoinInfoTab
-          sym={sym}
-          src={src}
-          lastPrice={lastPrice}
-          dataSource={dataSource}
-          theme={theme}
-          onSelectSymbol={onSelectSymbol}
-          onOpenChart={onOpenChart}
-        />
       )}
     </div>
   );

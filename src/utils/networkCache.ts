@@ -15,15 +15,58 @@ const MEM_CACHE = new Map<string, MemoryEntry<unknown>>();
 const IN_FLIGHT = new Map<string, Promise<unknown>>();
 const MAX_MEM_ENTRIES = 160;
 const LS_PREFIX = 'td-netcache-v1:';
+const LS_INDEX_KEY = `${LS_PREFIX}__index__`;
 const MAX_LS_ENTRIES = 36;
+let LS_INDEX_CACHE: Record<string, number> | null = null;
 
-function setMemCache<T>(key: string, val: T) {
+function setMemCache<T>(key: string, val: T, at = Date.now()) {
   if (MEM_CACHE.has(key)) MEM_CACHE.delete(key);
-  MEM_CACHE.set(key, { at: Date.now(), val });
+  MEM_CACHE.set(key, { at, val });
   while (MEM_CACHE.size > MAX_MEM_ENTRIES) {
     const oldest = MEM_CACHE.keys().next().value;
     if (oldest === undefined) break;
     MEM_CACHE.delete(oldest);
+  }
+}
+
+function getLsIndex(): Record<string, number> {
+  if (LS_INDEX_CACHE) return LS_INDEX_CACHE;
+  const idx: Record<string, number> = {};
+  if (typeof window === 'undefined' || !window.localStorage) {
+    LS_INDEX_CACHE = idx;
+    return idx;
+  }
+  try {
+    const raw = window.localStorage.getItem(LS_INDEX_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'number' && Number.isFinite(v)) idx[k] = v;
+        }
+        LS_INDEX_CACHE = idx;
+        return idx;
+      }
+    }
+    // One-time bootstrap for existing cached keys
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (!k || !k.startsWith(LS_PREFIX) || k === LS_INDEX_KEY) continue;
+      idx[k.slice(LS_PREFIX.length)] = Date.now() - 1;
+    }
+    window.localStorage.setItem(LS_INDEX_KEY, JSON.stringify(idx));
+  } catch {
+    // ignore storage errors
+  }
+  LS_INDEX_CACHE = idx;
+  return idx;
+}
+
+function persistLsIndex(idx: Record<string, number>) {
+  try {
+    window.localStorage.setItem(LS_INDEX_KEY, JSON.stringify(idx));
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -36,6 +79,11 @@ function readStored<T>(storageKey: string, ttlMs: number): { at: number; val: T 
     if (!parsed || typeof parsed.at !== 'number' || !('v' in parsed)) return null;
     if (Date.now() - parsed.at > ttlMs) {
       window.localStorage.removeItem(`${LS_PREFIX}${storageKey}`);
+      const idx = getLsIndex();
+      if (storageKey in idx) {
+        delete idx[storageKey];
+        persistLsIndex(idx);
+      }
       return null;
     }
     return { at: parsed.at, val: parsed.v };
@@ -44,27 +92,17 @@ function readStored<T>(storageKey: string, ttlMs: number): { at: number; val: T 
   }
 }
 
-function pruneOldStoredEntries() {
+function pruneOldStoredEntries(idx: Record<string, number>) {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    const items: { k: string; at: number }[] = [];
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const k = window.localStorage.key(i);
-      if (!k || !k.startsWith(LS_PREFIX)) continue;
-      let at = 0;
-      try {
-        const parsed = JSON.parse(window.localStorage.getItem(k) || '');
-        if (typeof parsed?.at === 'number') at = parsed.at;
-      } catch {
-        // evict corrupt entry immediately
-      }
-      items.push({ k, at });
-    }
+    const items = Object.entries(idx);
     if (items.length <= MAX_LS_ENTRIES) return;
-    items.sort((a, b) => a.at - b.at);
+    items.sort((a, b) => a[1] - b[1]);
     const removeCount = items.length - MAX_LS_ENTRIES;
     for (let i = 0; i < removeCount; i++) {
-      window.localStorage.removeItem(items[i].k);
+      const shortKey = items[i][0];
+      delete idx[shortKey];
+      window.localStorage.removeItem(`${LS_PREFIX}${shortKey}`);
     }
   } catch {
     // ignore storage errors
@@ -73,13 +111,17 @@ function pruneOldStoredEntries() {
 
 function writeStored<T>(storageKey: string, val: T) {
   if (typeof window === 'undefined' || !window.localStorage) return;
+  const now = Date.now();
   try {
     const fullKey = `${LS_PREFIX}${storageKey}`;
-    const serialized = JSON.stringify({ at: Date.now(), v: val } satisfies StoredEntry<T>);
+    const serialized = JSON.stringify({ at: now, v: val } satisfies StoredEntry<T>);
     // Avoid bloating localStorage with oversized payloads (> 250 KB)
     if (serialized.length > 250_000) return;
     window.localStorage.setItem(fullKey, serialized);
-    pruneOldStoredEntries();
+    const idx = getLsIndex();
+    idx[storageKey] = now;
+    pruneOldStoredEntries(idx);
+    persistLsIndex(idx);
   } catch {
     // QuotaExceededError: clear all td-netcache entries and retry once
     try {
@@ -89,9 +131,12 @@ function writeStored<T>(storageKey: string, val: T) {
         if (k && k.startsWith(LS_PREFIX)) keysToDrop.push(k);
       }
       keysToDrop.forEach((k) => window.localStorage.removeItem(k));
-      const serialized = JSON.stringify({ at: Date.now(), v: val } satisfies StoredEntry<T>);
+      LS_INDEX_CACHE = {};
+      const serialized = JSON.stringify({ at: now, v: val } satisfies StoredEntry<T>);
       if (serialized.length <= 250_000) {
         window.localStorage.setItem(`${LS_PREFIX}${storageKey}`, serialized);
+        LS_INDEX_CACHE[storageKey] = now;
+        persistLsIndex(LS_INDEX_CACHE);
       }
     } catch {
       // storage disabled/full
@@ -147,12 +192,15 @@ export async function cachedFetchJson<T>(
   if (!force) {
     const memHit = MEM_CACHE.get(cacheKey);
     if (memHit && Date.now() - memHit.at <= ttlMs) {
+      // Refresh LRU insertion order
+      MEM_CACHE.delete(cacheKey);
+      MEM_CACHE.set(cacheKey, memHit);
       return memHit.val as T;
     }
     if (persistKey) {
       const stored = readStored<T>(persistKey, persistTtlMs ?? ttlMs);
       if (stored) {
-        MEM_CACHE.set(cacheKey, { at: stored.at, val: stored.val });
+        setMemCache(cacheKey, stored.val, stored.at);
         return stored.val;
       }
     }

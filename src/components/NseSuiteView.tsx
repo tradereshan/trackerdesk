@@ -1,12 +1,24 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw, ExternalLink, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Candle, NseRangeConfig, PageSheetTable, ViewId } from '../types';
 import { usePublishPageSheet } from '../hooks/usePublishPageSheet';
-import { NseIndicesDashboard } from './NseIndicesDashboard';
-import { NseBhavcopyDashboard } from './NseBhavcopyDashboard';
-import { NseOptionChainDashboard } from './NseOptionChainDashboard';
-import { NseVolatilityAndBands } from './NseVolatilityAndBands';
-import { NseHistPanel } from './StocksSuiteView';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+
+const NseIndicesDashboard = lazyWithRetry(() =>
+  import('./NseIndicesDashboard').then((m) => ({ default: m.NseIndicesDashboard }))
+);
+const NseBhavcopyDashboard = lazyWithRetry(() =>
+  import('./NseBhavcopyDashboard').then((m) => ({ default: m.NseBhavcopyDashboard }))
+);
+const NseOptionChainDashboard = lazyWithRetry(() =>
+  import('./NseOptionChainDashboard').then((m) => ({ default: m.NseOptionChainDashboard }))
+);
+const NseVolatilityAndBands = lazyWithRetry(() =>
+  import('./NseVolatilityAndBands').then((m) => ({ default: m.NseVolatilityAndBands }))
+);
+const NseHistPanel = lazyWithRetry(() =>
+  import('./StocksSuiteView').then((m) => ({ default: m.NseHistPanel }))
+);
 import {
   NSE_DATA_BASE,
   YF_API,
@@ -870,50 +882,66 @@ export const NseSuiteView: React.FC<NseSuiteViewProps> = ({
   usePublishPageSheet(page, nseSuiteSheetTables, handledDirectly);
 
   /* -------------------- RENDER BY ACTIVE VIEW -------------------- */
+  const nseFallback = (
+    <div className="td-card p-6 text-xs text-slate-500 dark:text-slate-400">Loading NSE module…</div>
+  );
+
   if (page === 'indianIndices') {
     return (
-      <NseIndicesDashboard
-        theme={theme}
-        onOpenNseStock={onOpenNseStock}
-        onCacheConstituents={onCacheConstituents}
-        onNavigate={onNavigate}
-      />
+      <Suspense fallback={nseFallback}>
+        <NseIndicesDashboard
+          theme={theme}
+          onOpenNseStock={onOpenNseStock}
+          onCacheConstituents={onCacheConstituents}
+          onNavigate={onNavigate}
+        />
+      </Suspense>
     );
   }
 
   if (page === 'nseBhavcopy') {
     return (
-      <NseBhavcopyDashboard
-        theme={theme}
-        onOpenNseStock={onOpenNseStock}
-        onCacheConstituents={onCacheConstituents}
-      />
+      <Suspense fallback={nseFallback}>
+        <NseBhavcopyDashboard
+          theme={theme}
+          onOpenNseStock={onOpenNseStock}
+          onCacheConstituents={onCacheConstituents}
+        />
+      </Suspense>
     );
   }
 
   if (page === 'volatility' || page === 'priceBands' || page === 'mostActive' || page === 'stockRange') {
     return (
-      <NseVolatilityAndBands
-        mode={page}
-        theme={theme}
-        onOpenNseStock={onOpenNseStock}
-      />
+      <Suspense fallback={nseFallback}>
+        <NseVolatilityAndBands
+          mode={page}
+          theme={theme}
+          onOpenNseStock={onOpenNseStock}
+        />
+      </Suspense>
     );
   }
 
   if (page === 'indexChain') {
-    return <NseOptionChainDashboard theme={theme} />;
+    return (
+      <Suspense fallback={nseFallback}>
+        <NseOptionChainDashboard theme={theme} />
+      </Suspense>
+    );
   }
 
   if (page === 'nseHist') {
     return (
-      <NseHistPanel
-        sym={sym || 'RELIANCE.NS'}
-        nseRange={nseRange || { preset: 'mtd', start: '2025-01-01', end: '2025-12-31', series: 'EQ' }}
-        nseRows={nseRows || []}
-        nseExtra={nseExtra || []}
-        nseErr={nseErr || ''}
-      />
+      <Suspense fallback={nseFallback}>
+        <NseHistPanel
+          sym={sym || 'RELIANCE.NS'}
+          nseRange={nseRange || { preset: 'mtd', start: '2025-01-01', end: '2025-12-31', series: 'EQ' }}
+          nseRows={nseRows || []}
+          nseExtra={nseExtra || []}
+          nseErr={nseErr || ''}
+        />
+      </Suspense>
     );
   }
 

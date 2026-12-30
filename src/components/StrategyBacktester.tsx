@@ -68,8 +68,8 @@ const PRESET_SYMBOLS: { sym: string; label: string; mkt: 'auto' | 'yf' }[] = [
   { sym: 'GC=F', label: 'GOLD FUT', mkt: 'yf' },
 ];
 
-const TF_OPTIONS = ['5m', '15m', '1h', '4h', '1d'] as const;
-const BAR_OPTIONS = [250, 500, 1000] as const;
+const TF_OPTIONS = ['1m', '5m', '15m', '1h', '4h', '1d'] as const;
+const BAR_OPTIONS = [250, 500, 1000, 1500] as const;
 
 function inferInitialAsset(
   activeSym: string,
@@ -164,6 +164,20 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
   const [gridBias, setGridBias] = useState<GridFuturesBias>('neutral');
   const [gridLeverage, setGridLeverage] = useState<string>('3');
   const [gridStopLossOutsidePct, setGridStopLossOutsidePct] = useState<string>('5');
+
+  // ESP Grid (esp_grid) advanced parameters
+  const [espSpacingUsd, setEspSpacingUsd] = useState<string>('50');
+  const [espLotSize, setEspLotSize] = useState<string>('0.002');
+  const [espLeverage, setEspLeverage] = useState<string>('150');
+  const [espFeeCoverPts, setEspFeeCoverPts] = useState<string>('40');
+  const [espMaxPyramid, setEspMaxPyramid] = useState<string>('25');
+  const [espPyramidStepPts, setEspPyramidStepPts] = useState<string>('25');
+  const [espAvgDipPts, setEspAvgDipPts] = useState<string>('5');
+  const [espSingleTpPts, setEspSingleTpPts] = useState<string>('100');
+  const [espPyramidNetTpPts, setEspPyramidNetTpPts] = useState<string>('60');
+  const [espTrailDipPts, setEspTrailDipPts] = useState<string>('10');
+  const [espMaxRiskPct, setEspMaxRiskPct] = useState<string>('0.95');
+  const [espTrailFlatAnchor, setEspTrailFlatAnchor] = useState<boolean>(true);
 
   // Broker profiles for realistic fee/charge backtesting
   const [brokers, setBrokers] = useState<BrokerProfile[]>(() => readBrokerProfiles());
@@ -281,6 +295,21 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
       gridBias,
       gridLeverage: Math.min(25, Math.max(1, Number(gridLeverage) || 3)),
       gridStopLossOutsidePct: Math.max(0, Number(gridStopLossOutsidePct) || 0),
+      espSpacingUsd: Math.max(1, Number(espSpacingUsd) || 50),
+      espLotSize: Math.max(0.002, Number(espLotSize) || 0.002),
+      espLeverage: Math.max(1, Number(espLeverage) || 150),
+      espFeeCoverPts:
+        espFeeCoverPts.trim() !== '' && Number.isFinite(Number(espFeeCoverPts))
+          ? Math.max(0, Number(espFeeCoverPts))
+          : 40,
+      espMaxPyramid: Math.min(50, Math.max(1, Math.floor(Number(espMaxPyramid) || 25))),
+      espPyramidStepPts: Math.max(1, Number(espPyramidStepPts) || 25),
+      espAvgDipPts: Math.max(1, Number(espAvgDipPts) || 5),
+      espSingleTpPts: Math.max(5, Number(espSingleTpPts) || 100),
+      espPyramidNetTpPts: Math.max(5, Number(espPyramidNetTpPts) || 60),
+      espTrailDipPts: Math.max(1, Number(espTrailDipPts) || 10),
+      espMaxRiskPct: Math.min(0.99, Math.max(0.1, Number(espMaxRiskPct) || 0.95)),
+      espTrailFlatAnchor,
       broker: selectedBroker,
       symbol: loadedMeta?.sym || symbol,
     };
@@ -319,6 +348,18 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
     gridBias,
     gridLeverage,
     gridStopLossOutsidePct,
+    espSpacingUsd,
+    espLotSize,
+    espLeverage,
+    espFeeCoverPts,
+    espMaxPyramid,
+    espPyramidStepPts,
+    espAvgDipPts,
+    espSingleTpPts,
+    espPyramidNetTpPts,
+    espTrailDipPts,
+    espMaxRiskPct,
+    espTrailFlatAnchor,
     selectedBroker,
     loadedMeta?.sym,
     symbol,
@@ -421,6 +462,8 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
     if (p.takeProfitPct != null) setTakeProfitPct(String(p.takeProfitPct));
     if (p.gridCount != null) setGridCount(String(p.gridCount));
     if (p.gridStopLossOutsidePct != null) setGridStopLossOutsidePct(String(p.gridStopLossOutsidePct));
+    if (p.espPyramidStepPts != null) setEspPyramidStepPts(String(p.espPyramidStepPts));
+    if (p.espAvgDipPts != null) setEspAvgDipPts(String(p.espAvgDipPts));
     setSelectedOptCell(cell);
     onToast?.(
       `Applied ${optGrid?.rowParamLabel}=${cell.rowLabel}, ${optGrid?.colParamLabel}=${cell.colLabel} (${cell.netReturnPct >= 0 ? '+' : ''}${cell.netReturnPct.toFixed(2)}%)`
@@ -431,9 +474,13 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
 
   const filteredTrades = useMemo(() => {
     if (!result) return [];
-    if (tradeFilter === 'wins') return result.trades.filter((t) => t.netPnlUsd > 0);
-    if (tradeFilter === 'losses') return result.trades.filter((t) => t.netPnlUsd <= 0);
-    return result.trades;
+    const base =
+      tradeFilter === 'wins'
+        ? result.trades.filter((t) => t.netPnlUsd > 0)
+        : tradeFilter === 'losses'
+          ? result.trades.filter((t) => t.netPnlUsd <= 0)
+          : result.trades;
+    return [...base].sort((a, b) => b.exitTime - a.exitTime || b.id - a.id);
   }, [result, tradeFilter]);
 
   const applyCustomSymbol = (e: React.FormEvent) => {
@@ -472,7 +519,7 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
       'Exit Time',
       'Avg Entry Price',
       'Exit Price',
-      'Qty',
+      'Qty (Lot)',
       'Notional USD',
       'Gross PnL USD',
       'Fees USD',
@@ -480,7 +527,8 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
       'Return %',
       'Reason',
     ].join(',');
-    const lines = result.trades.map((t) =>
+    const orderedTrades = [...result.trades].sort((a, b) => b.exitTime - a.exitTime || b.id - a.id);
+    const lines = orderedTrades.map((t) =>
       [
         t.id,
         t.side,
@@ -501,11 +549,11 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
       ].join(',')
     );
     downloadLocal(
-      `${loadedMeta?.sym || symbol}_${strategyId}_backtest.csv`,
+      `${loadedMeta?.sym || symbol}_${strategyId}_all_trades.csv`,
       [header, ...lines].join('\n'),
       'text/csv'
     );
-    onToast?.(`Exported ${result.trades.length} backtest fills.`);
+    onToast?.(`Exported all ${result.trades.length} trades to CSV.`);
   };
 
   const backtestSheetTables = useMemo<PageSheetTable[]>(() => {
@@ -1411,53 +1459,73 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
               />
             </div>
 
-            <div>
-              <label className="block text-[11px] text-slate-500 mb-1">Fee Profile</label>
-              <select
-                value={feeMode}
-                onChange={(e) => setFeeMode(e.target.value)}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-              >
-                <option value="exchange">Standard Exchange (bps)</option>
-                {brokers.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    Broker: {b.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-[11px] text-slate-500 mb-1">
-                {feeMode === 'exchange' ? 'Fee / Side (bps)' : 'Broker Fee Overlay'}
-              </label>
-              {feeMode === 'exchange' ? (
-                <input
-                  type="number"
-                  min={0}
-                  step="0.5"
-                  value={feeBps}
-                  onChange={(e) => setFeeBps(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
-                />
-              ) : (
-                <div className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 font-mono text-[11px] text-slate-600 dark:text-slate-300 truncate">
-                  {selectedBroker?.name} active
+            {strategyId === 'esp_grid' ? (
+              <div className="col-span-1 sm:col-span-3 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                <span>
+                  Shark Exchange ·{' '}
+                  <strong>{(config.espLotSize ?? 0.002).toFixed(3)} BTC</strong> @{' '}
+                  <strong>{config.espLeverage ?? 150}x</strong>
+                </span>
+                <span>
+                  Fee:{' '}
+                  <strong>
+                    {config.espFeeCoverPts ?? 40} × {(config.espLotSize ?? 0.002).toFixed(3)} = $
+                    {((config.espFeeCoverPts ?? 40) * (config.espLotSize ?? 0.002)).toFixed(2)}
+                  </strong>{' '}
+                  round-trip
+                </span>
+              </div>
+            ) : (
+              <>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">Fee Profile</label>
+                  <select
+                    value={feeMode}
+                    onChange={(e) => setFeeMode(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  >
+                    <option value="exchange">Standard Exchange (bps)</option>
+                    {brokers.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        Broker: {b.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              )}
-            </div>
 
-            <div>
-              <label className="block text-[11px] text-slate-500 mb-1">Slippage / Side (bps)</label>
-              <input
-                type="number"
-                min={0}
-                step="0.5"
-                value={slippageBps}
-                onChange={(e) => setSlippageBps(e.target.value)}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
-              />
-            </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">
+                    {feeMode === 'exchange' ? 'Fee / Side (bps)' : 'Broker Fee Overlay'}
+                  </label>
+                  {feeMode === 'exchange' ? (
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.5"
+                      value={feeBps}
+                      onChange={(e) => setFeeBps(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                    />
+                  ) : (
+                    <div className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 font-mono text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                      {selectedBroker?.name} active
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">Slippage / Side (bps)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    value={slippageBps}
+                    onChange={(e) => setSlippageBps(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                  />
+                </div>
+              </>
+            )}
           </div>
 
           {/* Classic Strategy Specific Settings */}
@@ -1789,8 +1857,189 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
             </div>
           )}
 
+          {/* ESP Grid (esp_grid) Advanced Controls */}
+          {isGrid && strategyId === 'esp_grid' && (
+            <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                  ESP Grid (esp_grid) · 150x Shark Exchange &amp; &lt;1% Risk Guard
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEspSpacingUsd('50');
+                    setEspLotSize('0.002');
+                    setEspLeverage('150');
+                    setEspFeeCoverPts('40');
+                    setEspMaxPyramid('25');
+                    setEspPyramidStepPts('25');
+                    setEspAvgDipPts('5');
+                    setEspSingleTpPts('100');
+                    setEspPyramidNetTpPts('60');
+                    setEspTrailDipPts('10');
+                    setEspMaxRiskPct('0.95');
+                    setEspTrailFlatAnchor(true);
+                    onToast?.('Reset esp_grid to 0.002 BTC / 150x Shark Exchange defaults.');
+                  }}
+                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Reset ESP Defaults
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div>
+                  <label className="block text-[10px] text-slate-500 mb-1">24h Fixed Spacing ($)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    step="5"
+                    value={espSpacingUsd}
+                    onChange={(e) => setEspSpacingUsd(e.target.value)}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-slate-500 mb-1">Min Lot Size (BTC)</label>
+                  <input
+                    type="number"
+                    min={0.002}
+                    step="0.001"
+                    value={espLotSize}
+                    onChange={(e) => setEspLotSize(e.target.value)}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-slate-500 mb-1">Shark Margin (x)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    step="5"
+                    value={espLeverage}
+                    onChange={(e) => setEspLeverage(e.target.value)}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-slate-500 mb-1">Fee Cover (pts)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="5"
+                    value={espFeeCoverPts}
+                    onChange={(e) => setEspFeeCoverPts(e.target.value)}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] text-cyan-600 dark:text-cyan-400 mb-1">Max Pyramid Legs</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={espMaxPyramid}
+                    onChange={(e) => setEspMaxPyramid(e.target.value)}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-cyan-600 dark:text-cyan-400 mb-1">Pyramid Step (+pts)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    step="5"
+                    value={espPyramidStepPts}
+                    onChange={(e) => setEspPyramidStepPts(e.target.value)}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-amber-600 dark:text-amber-400 mb-1">Avg Dip Step (-pts)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    step="1"
+                    value={espAvgDipPts}
+                    onChange={(e) => setEspAvgDipPts(e.target.value)}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-rose-600 dark:text-rose-400 mb-1">Max Fund Risk (&lt;1%)</label>
+                  <input
+                    type="number"
+                    min={0.1}
+                    max={0.99}
+                    step="0.05"
+                    value={espMaxRiskPct}
+                    onChange={(e) => setEspMaxRiskPct(e.target.value)}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] text-emerald-600 dark:text-emerald-400 mb-1">Single Leg TP (+pts)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    step="5"
+                    value={espSingleTpPts}
+                    onChange={(e) => setEspSingleTpPts(e.target.value)}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-emerald-600 dark:text-emerald-400 mb-1">Multi-Leg Net TP (+pts)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    step="5"
+                    value={espPyramidNetTpPts}
+                    onChange={(e) => setEspPyramidNetTpPts(e.target.value)}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-emerald-600 dark:text-emerald-400 mb-1">High Trail Dip (-pts)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    step="1"
+                    value={espTrailDipPts}
+                    onChange={(e) => setEspTrailDipPts(e.target.value)}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                  />
+                </div>
+                <label className="inline-flex items-center gap-1.5 pt-4 cursor-pointer text-[11px] text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={espTrailFlatAnchor}
+                    onChange={(e) => setEspTrailFlatAnchor(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span>Trail +${config.espSpacingUsd ?? 50} anchor on dips</span>
+                </label>
+              </div>
+
+              {result?.gridStepDesc && (
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                  <span>{result.gridStepDesc}</span>
+                  <span>
+                    Risk Cap:{' '}
+                    <strong className="text-rose-600 dark:text-rose-400">
+                      {config.espMaxRiskPct?.toFixed(2)}% ({fmtMoney((config.initialCapital * (config.espMaxRiskPct ?? 0.95)) / 100)})
+                    </strong>
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Grid Bot Specific Settings */}
-          {isGrid && (
+          {isGrid && strategyId !== 'esp_grid' && (
             <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
@@ -2190,7 +2439,7 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
                         -{row.maxDrawdownPct.toFixed(2)}%
                       </td>
                       <td className="py-2 px-2 text-right text-[11px] text-slate-500">
-                        {row.isGrid
+                        {row.isGrid && row.strategyId !== 'esp_grid'
                           ? '—'
                           : `${row.pyramidAddsTotal ?? 0}P / ${row.averageAddsTotal ?? 0}A`}
                       </td>
@@ -2250,7 +2499,7 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
               </div>
               <div className="text-[11px] font-mono tabular-nums text-slate-500">
                 {result.wins}W / {result.losses}L ({result.totalTrades} total)
-                {!result.isGrid && ((result.pyramidAddsTotal ?? 0) > 0 || (result.averageAddsTotal ?? 0) > 0) && (
+                {((result.pyramidAddsTotal ?? 0) > 0 || (result.averageAddsTotal ?? 0) > 0) && (
                   <span className="block text-[10px] text-cyan-600 dark:text-cyan-400">
                     Scale: +{result.pyramidAddsTotal ?? 0}P / +{result.averageAddsTotal ?? 0}A ({(result.avgLegsPerTrade ?? 1).toFixed(1)}x legs)
                   </span>
@@ -2526,6 +2775,7 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
                       <th className="py-2 pr-2 text-left">#</th>
                       <th className="py-2 px-2 text-left">Side / Type</th>
                       <th className="py-2 px-2 text-center">Legs</th>
+                      <th className="py-2 px-2 text-right">Lot</th>
                       <th className="py-2 px-2 text-left">Entry Time</th>
                       <th className="py-2 px-2 text-right">Avg Entry</th>
                       <th className="py-2 px-2 text-left">Exit Time</th>
@@ -2573,6 +2823,9 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
                               <span className="text-[11px] text-slate-400">1L</span>
                             )}
                           </td>
+                          <td className="py-1.5 px-2 text-right text-slate-600 dark:text-slate-300">
+                            {t.qty.toFixed(3)}
+                          </td>
                           <td className="py-1.5 px-2 text-slate-500">{fmtT(t.entryTime)}</td>
                           <td className="py-1.5 px-2 text-right">{fp(t.entryPrice)}</td>
                           <td className="py-1.5 px-2 text-slate-500">{fmtT(t.exitTime)}</td>
@@ -2599,7 +2852,7 @@ export const StrategyBacktester: React.FC<StrategyBacktesterProps> = ({
                 </table>
                 {filteredTrades.length > 250 && (
                   <p className="text-[11px] text-slate-500 pt-2">
-                    Showing first 250 fills. Export CSV for all {filteredTrades.length} fills.
+                    Showing latest 250 fills. Export CSV for all {filteredTrades.length} fills.
                   </p>
                 )}
               </div>

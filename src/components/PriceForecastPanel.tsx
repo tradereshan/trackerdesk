@@ -37,6 +37,7 @@ import {
   IndicatorReadoutItem,
   computeQuantPriceForecast,
 } from '../utils/priceForecast';
+import { SignalDecisionCard } from './SignalDecisionCard';
 
 interface PriceForecastPanelProps {
   sym: string;
@@ -1279,6 +1280,18 @@ export const PriceForecastPanel: React.FC<PriceForecastPanelProps> = React.memo(
               })}
             </div>
           </div>
+
+          {/* AI Signal Decision Gate (Gemini Decisions API) */}
+          <SignalDecisionCard
+            sym={sym}
+            src={src}
+            tf={tf}
+            horizon={horizon}
+            currentPrice={currentPrice}
+            forecast={forecast}
+            onSimulateSymbol={onSimulateSymbol}
+            onToast={onToast}
+          />
 
           {/* Future Planning Scenarios Playbook */}
           <div className="space-y-1.5">
